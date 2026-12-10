@@ -1,0 +1,515 @@
+package app.encore.ui.screens
+
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.graphics.shapes.Morph
+import app.encore.EncoreApp
+import app.encore.audio.OutputMode
+import app.encore.audio.RepeatMode
+import app.encore.ui.Dest
+import app.encore.ui.LocalNav
+import app.encore.ui.components.ArtImage
+import app.encore.ui.components.AudioPathCard
+import app.encore.ui.components.BlobBackdrop
+import app.encore.ui.components.EqBars
+import app.encore.ui.components.HeartButton
+import app.encore.ui.components.MorphPlayButton
+import app.encore.ui.components.MorphShape
+import app.encore.ui.components.QualityBadge
+import app.encore.ui.components.Visualizer
+import app.encore.ui.components.VisualizerNames
+import app.encore.ui.components.WavySeekBar
+import app.encore.ui.components.bouncyClick
+import app.encore.ui.components.formatTime
+import app.encore.ui.components.rememberAnalyzer
+import app.encore.ui.shared
+import app.encore.ui.theme.MonoLabel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+@Composable
+fun MiniPlayer(modifier: Modifier = Modifier) {
+    val app = EncoreApp.instance
+    val s by app.engine.state.collectAsState()
+    val t = s.current ?: return
+    val nav = LocalNav.current
+    val view = LocalView.current
+    val drag = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    var pos by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(Unit) { while (true) { pos = app.engine.positionMs(); delay(250) } }
+
+    Box(
+        modifier
+            .padding(horizontal = 12.dp)
+            .fillMaxWidth()
+            .height(72.dp)
+            .graphicsLayer {
+                translationX = drag.value
+                rotationZ = drag.value / 60f
+                alpha = 1f - (abs(drag.value) / 900f).coerceAtMost(0.5f)
+            }
+            .shadow(16.dp, RoundedCornerShape(28.dp))
+            .clip(RoundedCornerShape(28.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .clickable { nav.expandPlayer() }
+            .pointerInput(Unit) {
+                detectVerticalDragGestures { _, dy -> if (dy < -12) nav.expandPlayer() }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        scope.launch {
+                            val v = drag.value
+                            if (abs(v) > 160) {
+                                view.performHapticFeedback(HapticFeedbackConstants.GESTURE_END)
+                                if (v < 0) app.engine.next() else app.engine.previous()
+                            }
+                            drag.animateTo(0f, spring(0.55f, 400f))
+                        }
+                    },
+                ) { _, dx -> scope.launch { drag.snapTo(drag.value + dx) } }
+            },
+    ) {
+        // Progress glow along the bottom.
+        val frac = if (t.durationMs > 0) pos.toFloat() / t.durationMs else 0f
+        Box(
+            Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth(frac.coerceIn(0f, 1f))
+                .height(3.dp)
+                .background(MaterialTheme.colorScheme.primary),
+        )
+        Row(Modifier.fillMaxSize().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            ArtImage(
+                t.art, Modifier.size(52.dp).shared("player-art"),
+                RoundedCornerShape(18.dp), size = 256, placeholderKey = t.album,
+            )
+            Spacer(Modifier.width(12.dp))
+            AnimatedContent(
+                t,
+                transitionSpec = {
+                    (slideInVertically { it / 2 } + fadeIn()) togetherWith (slideOutVertically { -it / 2 } + fadeOut())
+                },
+                modifier = Modifier.weight(1f),
+                label = "mini-title",
+            ) { tr ->
+                Column {
+                    Text(tr.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, modifier = Modifier.basicMarquee())
+                    Text(
+                        tr.artist, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (s.buffering) {
+                LoadingIndicator(Modifier.size(40.dp))
+            } else {
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .shared("player-play")
+                        .bouncyClick { app.engine.toggle() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (s.playWhenReady) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        if (s.playWhenReady) "Pause" else "Play",
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+            }
+            Box(Modifier.size(44.dp).bouncyClick { app.engine.next() }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.SkipNext, "Next")
+            }
+        }
+    }
+}
+
+@Composable
+fun FullPlayer(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
+    val app = EncoreApp.instance
+    val s by app.engine.state.collectAsState()
+    val settings by app.library.settings.collectAsState()
+    val stats by app.library.stats.collectAsState()
+    val t = s.current ?: return
+    val nav = LocalNav.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val analyzer = rememberAnalyzer({ app.engine.lagFrames() }, s.playWhenReady)
+    val scheme = MaterialTheme.colorScheme
+    var showQueue by remember { mutableStateOf(false) }
+    var showPath by remember { mutableStateOf(false) }
+    var pos by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(Unit) { while (true) { pos = app.engine.positionMs(); delay(200) } }
+
+    val dismiss = remember { Animatable(0f) }
+    val swipe = remember { Animatable(0f) }
+    val artMorph = remember { Morph(MaterialShapes.Circle, MaterialShapes.Cookie12Sided) }
+    val playT by animateFloatAsState(if (s.playWhenReady) 1f else 0f, spring(0.45f, 140f), label = "artmorph")
+
+    Box(
+        modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                translationY = dismiss.value
+                val k = 1f - (dismiss.value / 3000f).coerceIn(0f, 0.12f)
+                scaleX = k; scaleY = k
+            }
+            .clip(RoundedCornerShape((dismiss.value / 12f).coerceIn(0f, 40f).dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(scheme.primaryContainer, scheme.surfaceContainerLow, scheme.surfaceContainerLowest),
+                ),
+            )
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        scope.launch {
+                            if (dismiss.value > 260) onCollapse() else dismiss.animateTo(0f, spring(0.6f, 300f))
+                        }
+                    },
+                ) { _, dy -> scope.launch { dismiss.snapTo((dismiss.value + dy).coerceAtLeast(0f)) } }
+            },
+    ) {
+        BlobBackdrop(
+            listOf(scheme.primary.copy(alpha = 0.25f), scheme.tertiary.copy(alpha = 0.2f), scheme.secondary.copy(alpha = 0.18f)),
+            Modifier.fillMaxSize(),
+            energy = { analyzer.bass },
+        )
+        Column(
+            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // Top bar
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onCollapse) { Icon(Icons.Rounded.KeyboardArrowDown, "Collapse", Modifier.size(32.dp)) }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("PLAYING FROM", style = MonoLabel, color = scheme.onSurfaceVariant)
+                    Text(
+                        t.album, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable { onCollapse(); nav.push(Dest.Album(t.albumKey)) },
+                    )
+                }
+                IconButton(onClick = { showQueue = true }) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "Queue") }
+            }
+
+            // Cover + visualizer
+            BoxWithConstraints(
+                Modifier.fillMaxWidth().weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                val side = minOf(maxWidth, maxHeight)
+                Visualizer(
+                    settings.visualizer, analyzer, scheme.primary, scheme.tertiary,
+                    Modifier.size(side).graphicsLayer { alpha = 0.95f },
+                    hole = 0.66f,
+                )
+                Box(
+                    Modifier
+                        .size(side * if (settings.visualizer == 0 || settings.visualizer == 3) 0.66f else 0.86f)
+                        .graphicsLayer {
+                            analyzer.frame.longValue
+                            val pulse = 1f + analyzer.beat * 0.045f
+                            scaleX = pulse; scaleY = pulse
+                            translationX = swipe.value
+                            rotationZ = swipe.value / 25f
+                        }
+                        .pointerInput(t.id) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    scope.launch {
+                                        val v = swipe.value
+                                        if (abs(v) > 200) {
+                                            view.performHapticFeedback(HapticFeedbackConstants.GESTURE_END)
+                                            swipe.animateTo(if (v < 0) -1400f else 1400f, spring(1f, 900f))
+                                            if (v < 0) app.engine.next() else app.engine.previous()
+                                            swipe.snapTo(if (v < 0) 700f else -700f)
+                                        }
+                                        swipe.animateTo(0f, spring(0.6f, 260f))
+                                    }
+                                },
+                            ) { _, dx -> scope.launch { swipe.snapTo(swipe.value + dx) } }
+                        },
+                ) {
+                    ArtImage(
+                        t.art,
+                        Modifier.fillMaxSize().shared("player-art"),
+                        MorphShape(artMorph, playT, 0f), size = 900, placeholderKey = t.album,
+                    )
+                }
+            }
+
+            // Title row
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                AnimatedContent(
+                    t,
+                    transitionSpec = {
+                        (slideInHorizontally { it / 3 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 3 } + fadeOut())
+                    },
+                    modifier = Modifier.weight(1f),
+                    label = "title",
+                ) { tr ->
+                    Column {
+                        Text(
+                            tr.title, style = MaterialTheme.typography.headlineMedium, maxLines = 1,
+                            modifier = Modifier.basicMarquee(),
+                        )
+                        Text(
+                            tr.artist, style = MaterialTheme.typography.titleMedium, color = scheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable { onCollapse(); nav.push(Dest.Artist(tr.albumArtist)) },
+                        )
+                    }
+                }
+                HeartButton(stats.favorites.containsKey(t.id), { app.toggleFavorite(t) })
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                QualityBadge(t.qualityLabel.uppercase(), t.hiRes)
+                val bp = s.output?.mode == OutputMode.BitPerfect
+                AnimatedVisibility(bp, enter = scaleIn(spring(0.4f, 400f)) + fadeIn(), exit = fadeOut()) {
+                    QualityBadge("BIT-PERFECT", true)
+                }
+                if (s.downloaded < 1f) {
+                    Text(
+                        "streaming ${(s.downloaded * 100).toInt()}%", style = MonoLabel, color = scheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Box(
+                    Modifier.clip(CircleShape).clickable { showPath = true }.padding(horizontal = 10.dp, vertical = 4.dp),
+                ) { Text("SIGNAL PATH", style = MonoLabel, color = scheme.primary) }
+            }
+
+            // Seek
+            Spacer(Modifier.height(6.dp))
+            WavySeekBar(
+                progress = { if (t.durationMs > 0) app.engine.positionMs().toFloat() / t.durationMs else 0f },
+                playing = s.playWhenReady && !s.buffering,
+                onSeek = { f -> app.engine.seekTo((f * t.durationMs).toLong()) },
+            )
+            Row(Modifier.fillMaxWidth()) {
+                Text(formatTime(pos), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                Spacer(Modifier.weight(1f))
+                Text(formatTime(t.durationMs), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+            }
+
+            // Controls
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ToggleIcon(s.shuffle, { app.engine.setShuffle(!s.shuffle) }) { Icon(Icons.Rounded.Shuffle, "Shuffle") }
+                Box(Modifier.size(64.dp).bouncyClick { app.engine.previous() }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.SkipPrevious, "Previous", Modifier.size(40.dp))
+                }
+                Box(Modifier.shared("player-play")) {
+                    if (s.buffering) {
+                        Box(Modifier.size(92.dp), contentAlignment = Alignment.Center) { LoadingIndicator(Modifier.size(80.dp)) }
+                    } else {
+                        MorphPlayButton(s.playWhenReady, 92.dp, { app.engine.toggle() })
+                    }
+                }
+                Box(Modifier.size(64.dp).bouncyClick { app.engine.next() }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.SkipNext, "Next", Modifier.size(40.dp))
+                }
+                ToggleIcon(s.repeat != RepeatMode.Off, {
+                    app.engine.setRepeat(when (s.repeat) { RepeatMode.Off -> RepeatMode.All; RepeatMode.All -> RepeatMode.One; RepeatMode.One -> RepeatMode.Off })
+                }) { Icon(if (s.repeat == RepeatMode.One) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat") }
+            }
+
+            // Visualizer switcher
+            Row(
+                Modifier
+                    .padding(bottom = 12.dp)
+                    .clip(CircleShape)
+                    .background(scheme.surfaceContainerHigh.copy(alpha = 0.7f))
+                    .bouncyClick {
+                        app.library.updateSettings { it.copy(visualizer = (it.visualizer + 1) % VisualizerNames.size) }
+                    }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.GraphicEq, null, Modifier.size(18.dp), tint = scheme.primary)
+                Spacer(Modifier.width(8.dp))
+                AnimatedContent(settings.visualizer, label = "visname") { v ->
+                    Text(VisualizerNames[v.coerceIn(0, VisualizerNames.lastIndex)], style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+
+        s.error?.let { err ->
+            Row(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 64.dp, start = 24.dp, end = 24.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(scheme.errorContainer)
+                    .padding(start = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(err, color = scheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                IconButton(onClick = { app.engine.clearError() }) { Icon(Icons.Rounded.Close, "Dismiss", tint = scheme.onErrorContainer) }
+            }
+        }
+    }
+
+    if (showQueue) QueueSheet { showQueue = false }
+    if (showPath) {
+        ModalBottomSheet(onDismissRequest = { showPath = false }, containerColor = scheme.surfaceContainer) {
+            Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 32.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Tune, null, tint = scheme.primary)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Signal path", style = MaterialTheme.typography.headlineSmall)
+                }
+                Spacer(Modifier.height(16.dp))
+                AudioPathCard(s.output, t.codec)
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "Drive sends the original file byte-for-byte. Encore decodes FLAC with its own decoder, so every sample stays exactly as it was ripped.",
+                    style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToggleIcon(on: Boolean, onClick: () -> Unit, icon: @Composable () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val bg by androidx.compose.animation.animateColorAsState(if (on) scheme.secondaryContainer else Color.Transparent, label = "tg")
+    Box(
+        Modifier.size(52.dp).clip(RoundedCornerShape(if (on) 16.dp else 26.dp)).background(bg).bouncyClick(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.material3.LocalContentColor provides if (on) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
+        ) { icon() }
+    }
+}
+
+@Composable
+fun QueueSheet(onDismiss: () -> Unit) {
+    val app = EncoreApp.instance
+    val s by app.engine.state.collectAsState()
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = (s.index - 1).coerceAtLeast(0))
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Text("Up next", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+        LazyColumn(state = list, modifier = Modifier.fillMaxWidth().height(520.dp)) {
+            itemsIndexed(s.queue, key = { i, t -> "$i-${t.id}" }) { i, t ->
+                val cur = i == s.index
+                Row(
+                    Modifier
+                        .animateItem()
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(if (cur) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                        .clickable { app.engine.jumpTo(i) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .graphicsLayer { alpha = if (i < s.index) 0.5f else 1f },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                        if (cur) EqBars(s.playWhenReady)
+                        else ArtImage(t.art, Modifier.size(44.dp), RoundedCornerShape(12.dp), size = 128, placeholderKey = t.album)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(t.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (cur) FontWeight.Bold else null)
+                        Text(t.artist, style = MaterialTheme.typography.bodySmall, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (!cur) IconButton(onClick = { app.engine.remove(i) }) { Icon(Icons.Rounded.Close, "Remove") }
+                }
+            }
+        }
+    }
+}

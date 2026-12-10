@@ -1,0 +1,135 @@
+package app.encore
+
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.Uri
+import android.os.Looper
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.common.SimpleBasePlayer
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import app.encore.audio.Engine
+import app.encore.audio.RepeatMode
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.io.File
+
+/** Hosts the MediaSession: notification, lock screen, headset and Bluetooth buttons. */
+class PlaybackService : MediaSessionService() {
+    private var session: MediaSession? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    override fun onCreate() {
+        super.onCreate()
+        val engine = EncoreApp.instance.engine
+        val player = EnginePlayer(engine)
+        scope.launch { engine.state.collect { player.refresh() } }
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        session = MediaSession.Builder(this, player).setSessionActivity(open).build()
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!EncoreApp.instance.engine.state.value.playWhenReady) stopSelf()
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        session?.run { player.release(); release() }
+        session = null
+        super.onDestroy()
+    }
+}
+
+/** Presents the Engine to Media3 as a Player. */
+class EnginePlayer(private val engine: Engine) : SimpleBasePlayer(Looper.getMainLooper()) {
+
+    fun refresh() = invalidateState()
+
+    private val commands = Player.Commands.Builder().addAll(
+        Player.COMMAND_PLAY_PAUSE, Player.COMMAND_STOP, Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_NEXT,
+        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM, Player.COMMAND_SEEK_TO_PREVIOUS,
+        Player.COMMAND_SEEK_TO_MEDIA_ITEM, Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
+        Player.COMMAND_GET_CURRENT_MEDIA_ITEM, Player.COMMAND_GET_TIMELINE, Player.COMMAND_GET_METADATA,
+        Player.COMMAND_SET_SHUFFLE_MODE, Player.COMMAND_SET_REPEAT_MODE,
+    ).build()
+
+    override fun getState(): State {
+        val s = engine.state.value
+        val items = s.queue.mapIndexed { i, t ->
+            val meta = MediaMetadata.Builder()
+                .setTitle(t.title).setArtist(t.artist).setAlbumTitle(t.album).setAlbumArtist(t.albumArtist)
+                .setArtworkUri(t.art?.let { Uri.fromFile(File(it)) })
+                .setIsPlayable(true).setIsBrowsable(false)
+                .build()
+            MediaItemData.Builder("$i:${t.id}")
+                .setMediaItem(MediaItem.Builder().setMediaId(t.id).setMediaMetadata(meta).build())
+                .setDurationUs(if (t.durationMs > 0) t.durationMs * 1000 else C.TIME_UNSET)
+                .setIsSeekable(true)
+                .build()
+        }
+        val b = State.Builder()
+            .setAvailableCommands(commands)
+            .setPlaylist(items)
+            .setPlayWhenReady(s.playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            .setShuffleModeEnabled(s.shuffle)
+            .setRepeatMode(when (s.repeat) { RepeatMode.Off -> Player.REPEAT_MODE_OFF; RepeatMode.All -> Player.REPEAT_MODE_ALL; RepeatMode.One -> Player.REPEAT_MODE_ONE })
+        if (items.isEmpty()) {
+            b.setPlaybackState(Player.STATE_IDLE)
+        } else {
+            b.setCurrentMediaItemIndex(s.index.coerceIn(0, items.lastIndex))
+                .setContentPositionMs { engine.positionMs() }
+                .setPlaybackState(
+                    when {
+                        s.ended -> Player.STATE_ENDED
+                        s.buffering -> Player.STATE_BUFFERING
+                        else -> Player.STATE_READY
+                    }
+                )
+        }
+        return b.build()
+    }
+
+    private fun done(): ListenableFuture<*> = Futures.immediateVoidFuture()
+
+    override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+        if (playWhenReady) engine.play() else engine.pause(); return done()
+    }
+
+    override fun handleStop(): ListenableFuture<*> { engine.pause(); return done() }
+
+    override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
+        val s = engine.state.value
+        val pos = if (positionMs == C.TIME_UNSET) 0 else positionMs
+        when (seekCommand) {
+            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> engine.next()
+            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> engine.previous()
+            else -> if (mediaItemIndex != s.index) engine.jumpTo(mediaItemIndex, pos) else engine.seekTo(pos)
+        }
+        return done()
+    }
+
+    override fun handleSetShuffleModeEnabled(shuffleModeEnabled: Boolean): ListenableFuture<*> {
+        engine.setShuffle(shuffleModeEnabled); return done()
+    }
+
+    override fun handleSetRepeatMode(repeatMode: Int): ListenableFuture<*> {
+        engine.setRepeat(when (repeatMode) { Player.REPEAT_MODE_ONE -> RepeatMode.One; Player.REPEAT_MODE_ALL -> RepeatMode.All; else -> RepeatMode.Off })
+        return done()
+    }
+
+    override fun handleRelease(): ListenableFuture<*> = done()
+}

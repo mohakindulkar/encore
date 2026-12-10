@@ -1,0 +1,2 @@
+-keep class app.encore.** { *; }
+-dontwarn org.jspecify.**
