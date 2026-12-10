@@ -145,19 +145,33 @@ class Equalizer {
 
     val active get() = config.audible
 
+    /** Normalizer gain (dB), applied here when it can't go to the DAC's hardware volume. Ramped. */
+    @Volatile var gainDb = 0f
+    private var curGain = 1.0
+
+    /** True when this stage changes the samples at all. */
+    val changesSound get() = config.audible || gainDb != 0f
+
     /** Clears filter memory (after a seek or a new track that isn't gapless). */
-    fun reset() { state.fill(0.0) }
+    fun reset() { state.fill(0.0); curGain = 10.0.pow(gainDb / 20.0) }
 
     fun process(c: PcmChunk, f: PcmFormat) {
         val cfg = config
-        if (!cfg.audible) return
-        if (cfg !== built || f.sampleRate != builtRate || f.channels != builtCh) {
+        val norm = 10.0.pow(gainDb / 20.0)
+        if (!cfg.audible && norm == 1.0 && curGain == 1.0) return
+        if (cfg.audible && (cfg !== built || f.sampleRate != builtRate || f.channels != builtCh)) {
             val keep = f.sampleRate == builtRate && f.channels == builtCh && cfg.bands.size == built?.bands?.size
             filters = cfg.bands.map { Biquad.design(it, f.sampleRate) }.toTypedArray()
             if (!keep) state = DoubleArray(f.channels * filters.size * 4)
             gain = 10.0.pow(cfg.preamp / 20.0)
             built = cfg; builtRate = f.sampleRate; builtCh = f.channels
         }
+        val filters = if (cfg.audible) filters else emptyArray()
+        val pre = if (cfg.audible) gain else 1.0
+        val target = norm
+        val start = curGain
+        val step = if (c.frames > 0) (target - start) / c.frames else 0.0
+        curGain = target
         val ch = f.channels
         val nb = filters.size
         val full = (1L shl (f.bitDepth - 1)).toDouble()
@@ -167,9 +181,10 @@ class Equalizer {
         val d = c.data
         val st = state
         for (fr in 0 until c.frames) {
+            val g = pre * (start + step * fr)
             for (k in 0 until ch) {
                 val idx = fr * ch + k
-                var x = d[idx] * inv * gain
+                var x = d[idx] * inv * g
                 var o = k * nb * 4
                 for (bq in filters) {
                     val y = bq.b0 * x + bq.b1 * st[o] + bq.b2 * st[o + 1] - bq.a1 * st[o + 2] - bq.a2 * st[o + 3]

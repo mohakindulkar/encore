@@ -39,6 +39,7 @@ data class Settings(
     val driver: Int = 0,
     val usbVolume: Float = 0.35f,
     val visualizer: Int = 0,
+    val normalize: Boolean = true,
     val gapless: Boolean = true,
     val lastScan: Long = 0,
 )
@@ -199,6 +200,7 @@ class Library(private val ctx: Context) {
             driver = prefs.getInt("driver", if (prefs.getBoolean("bitPerfect", true)) 0 else 2),
             usbVolume = prefs.getFloat("usbVolume", 0.35f),
             visualizer = prefs.getInt("visualizer", 0),
+            normalize = prefs.getBoolean("normalize", true),
             gapless = prefs.getBoolean("gapless", true),
             lastScan = prefs.getLong("lastScan", 0),
         )
@@ -216,13 +218,14 @@ class Library(private val ctx: Context) {
             .putInt("driver", s.driver)
             .putFloat("usbVolume", s.usbVolume)
             .putInt("visualizer", s.visualizer)
+            .putBoolean("normalize", s.normalize)
             .putBoolean("gapless", s.gapless)
             .putLong("lastScan", s.lastScan)
             .apply()
     }
 
     fun signOutLocal() {
-        updateSettings { Settings(driver = it.driver, usbVolume = it.usbVolume) }
+        updateSettings { Settings(driver = it.driver, usbVolume = it.usbVolume, normalize = it.normalize) }
         setTracks(emptyList())
         File(ctx.filesDir, "art").deleteRecursively()
         _stats.value = Stats()

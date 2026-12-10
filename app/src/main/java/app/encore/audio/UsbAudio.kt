@@ -392,11 +392,14 @@ class UsbDac(val device: UsbDevice, private val conn: UsbDeviceConnection, val d
         return false
     }
 
-    /** [v] 0..1, perceptual. Returns false if the DAC has no volume control. */
-    fun setVolume(v: Float): Boolean {
+    /**
+     * [v] 0..1, perceptual, plus [extraDb] (the normalizer's gain; a boost can't go past the DAC's
+     * maximum). Returns false if the DAC has no volume control.
+     */
+    fun setVolume(v: Float, extraDb: Float = 0f): Boolean {
         if (volUnit < 0) return false
         val db256 = if (v <= 0.001f) volMin else {
-            val db = volMax / 256f + 40f * log10(v.coerceIn(0f, 1f))
+            val db = volMax / 256f + 40f * log10(v.coerceIn(0f, 1f)) + extraDb
             ((db * 256f).roundToInt()).coerceIn(volMin, volMax)
         }
         val stepped = volMin + ((db256 - volMin) / volRes) * volRes

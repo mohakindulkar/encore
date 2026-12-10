@@ -86,8 +86,10 @@ fun ArtImage(
     size: Int = 512,
     placeholderKey: String = path ?: "",
 ) {
+    // produceState keeps its last value when the key changes: always replace it for the new path
+    // (from memory if cached, else after loading; the old cover stays up meanwhile).
     val bmp by produceState(path?.let { ArtCache.peek(it, size) }, path, size) {
-        if (path != null && value == null) value = ArtCache.load(path, size)
+        value = if (path == null) null else ArtCache.peek(path, size) ?: ArtCache.load(path, size)
     }
     Box(modifier.clip(shape)) {
         Crossfade(bmp, animationSpec = tween(350), label = "art") { b ->

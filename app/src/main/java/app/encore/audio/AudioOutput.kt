@@ -289,11 +289,21 @@ class AudioOutput(private val ctx: Context) {
         applyVolume(volume)
     }
 
+    /** Normalizer gain for the DAC's hardware volume (dB); samples stay bit-perfect. */
+    @Volatile private var hwTrackDb = 0f
+    val hardwareGain get() = direct?.hasHardwareVolume == true
+    fun setHardwareTrackGain(db: Float) {
+        if (db == hwTrackDb) return
+        hwTrackDb = db
+        applyVolume(volume)
+    }
+
     private fun applyVolume(v: Float) {
         val d = direct ?: return
         if (d.hasHardwareVolume) {
             softGain = 1f
-            usbIo.execute { runCatching { d.setVolume(v) } }
+            val extra = hwTrackDb
+            usbIo.execute { runCatching { d.setVolume(v, extra) } }
         } else softGain = volumeGain(v)
     }
 

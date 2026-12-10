@@ -127,7 +127,8 @@ fun Modifier.bouncyClick(
 }
 
 /** Plain springy press without ripple, for cards. */
-fun Modifier.pressScale(onClick: () -> Unit): Modifier = composed {
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+fun Modifier.pressScale(onLongClick: (() -> Unit)? = null, onClick: () -> Unit): Modifier = composed {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val s by animateFloatAsState(
@@ -135,5 +136,9 @@ fun Modifier.pressScale(onClick: () -> Unit): Modifier = composed {
         spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow),
         label = "press",
     )
-    this.graphicsLayer { scaleX = s; scaleY = s }.clickable(src, null, onClick = onClick)
+    val view = LocalView.current
+    this.graphicsLayer { scaleX = s; scaleY = s }.combinedClickable(
+        src, null, onClick = onClick,
+        onLongClick = onLongClick?.let { l -> { view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); l() } },
+    )
 }

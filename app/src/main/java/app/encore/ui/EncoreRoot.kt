@@ -68,6 +68,7 @@ import app.encore.ui.components.ArtCache
 import app.encore.ui.components.PolygonShape
 import app.encore.ui.components.bouncyClick
 import app.encore.ui.components.funShape
+import app.encore.ui.components.VolumePopup
 import app.encore.ui.screens.EqScreen
 import app.encore.ui.screens.AlbumScreen
 import app.encore.ui.screens.AlbumsScreen
@@ -137,6 +138,7 @@ fun EncoreRoot(signIn: SignInUi, onSignIn: () -> Unit, onSignOut: suspend () -> 
                     else -> MainShell(onSignOut, startScan)
                 }
             }
+            VolumePopup()
         }
     }
 }

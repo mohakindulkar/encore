@@ -63,6 +63,7 @@ import app.encore.library.SmartList
 import app.encore.ui.Dest
 import app.encore.ui.LocalNav
 import app.encore.ui.components.AlbumCard
+import app.encore.ui.components.PlayDot
 import app.encore.ui.components.ArtImage
 import app.encore.ui.components.ArtistRow
 import app.encore.ui.components.PolygonShape
@@ -184,7 +185,7 @@ fun HomeScreen() {
                         Modifier
                             .fillMaxHeight()
                             .maskClip(MaterialTheme.shapes.extraLarge)
-                            .pressScale { nav.push(Dest.Album(a.key)) },
+                            .pressScale(onLongClick = { nav.push(Dest.Album(a.key)) }) { nav.play(a.tracks) },
                     ) {
                         ArtImage(a.art, Modifier.fillMaxSize(), size = 600, placeholderKey = a.title)
                         Box(
@@ -196,6 +197,7 @@ fun HomeScreen() {
                             Text(a.title, style = MaterialTheme.typography.titleMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(a.artist, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.8f), maxLines = 1)
                         }
+                        PlayDot(Modifier.align(Alignment.TopEnd).padding(12.dp))
                     }
                 }
             }
@@ -205,7 +207,7 @@ fun HomeScreen() {
             item { SectionTitle("Fresh drops", Modifier.padding(top = 24.dp)) }
             item {
                 LazyRow(contentPadding = PaddingValues(horizontal = 14.dp)) {
-                    items(fresh, key = { it.key }) { AlbumCard(it, width = 160.dp) }
+                    items(fresh, key = { it.key }) { AlbumCard(it, width = 160.dp, playOnTap = true) }
                 }
             }
         }
@@ -241,7 +243,7 @@ fun SmartCard(s: SmartList, index: Int) {
     val rot by rememberInfiniteTransition(label = "smart").animateFloat(
         0f, 360f, infiniteRepeatable(tween(30000 + index * 3000, easing = LinearEasing)), label = "r",
     )
-    Column(Modifier.width(168.dp).pressScale { nav.push(Dest.Smart(s.kind)) }) {
+    Column(Modifier.width(168.dp).pressScale(onLongClick = { nav.push(Dest.Smart(s.kind)) }) { nav.play(s.tracks) }) {
         Box(Modifier.size(168.dp), contentAlignment = Alignment.Center) {
             Box(
                 Modifier.fillMaxSize()

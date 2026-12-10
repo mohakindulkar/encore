@@ -56,6 +56,7 @@ import app.encore.audio.OutputMode
 import app.encore.library.ScanPhase
 import app.encore.ui.Dest
 import app.encore.ui.LocalNav
+import app.encore.ui.components.processingLabel
 import app.encore.ui.components.AudioPathCard
 import app.encore.ui.components.PolygonShape
 import app.encore.ui.components.VisualizerNames
@@ -160,7 +161,7 @@ fun SettingsScreen(onSignOut: suspend () -> Unit) {
                         }
                     }
                     Spacer(Modifier.height(16.dp))
-                    if (player.output != null) AudioPathCard(player.output, player.current?.codec ?: "", eq = player.eq)
+                    if (player.output != null) AudioPathCard(player.output, player.current?.codec ?: "", processed = processingLabel(player))
                     else Text("Play something to see the signal path.", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                     if (player.output?.mode == OutputMode.Direct) {
                         Spacer(Modifier.height(16.dp))
@@ -196,6 +197,28 @@ fun SettingsScreen(onSignOut: suspend () -> Unit) {
                 }
             }
 
+            item { Label("Normalizer") }
+            item {
+                Card {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Even out loudness", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                if (!settings.normalize) "Off" else if (player.current == null) "On · target -14 LUFS"
+                                else "On · this song " + (if (player.normDb >= 0) "+" else "") + "%.1f dB".format(player.normDb),
+                                style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(settings.normalize, { on -> app.library.updateSettings { it.copy(normalize = on) } })
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Plays every song at the same loudness (-14 LUFS, like Spotify), without pushing peaks into clipping. Uses ReplayGain tags when a file has them; otherwise Encore measures each song as it plays and remembers it. With Encore's USB driver and a DAC that has its own volume control, the DAC's volume does the adjusting, so playback stays bit-perfect.",
+                        style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+                    )
+                }
+            }
+
             item { Label("Visualizer") }
             item {
                 LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -227,7 +250,7 @@ fun SettingsScreen(onSignOut: suspend () -> Unit) {
             item { Label("About") }
             item {
                 Card {
-                    Text("Encore 1.2", style = MaterialTheme.typography.titleMedium)
+                    Text("Encore 1.3", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "FLAC is decoded by Encore's own decoder (integer samples, exactly as stored). Other formats use Android's decoders.",
                         style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,

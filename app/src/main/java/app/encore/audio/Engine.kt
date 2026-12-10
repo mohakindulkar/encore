@@ -42,6 +42,10 @@ data class PlayerState(
     val volume: Float = 0.35f,
     /** The EQ is on and changing the sound (so output isn't bit-perfect). */
     val eq: Boolean = false,
+    /** Normalizer gain for the song being heard (dB). */
+    val normDb: Float = 0f,
+    /** The normalizer uses the DAC's hardware volume, so samples stay bit-perfect. */
+    val normHardware: Boolean = false,
 ) {
     val current: Track? get() = queue.getOrNull(index)
 }
@@ -57,6 +61,7 @@ class Engine(
     private val isLocal: (Track) -> Boolean,
     private val onHeard: (Track) -> Unit,
     private val driver: () -> Int,
+    private val normalize: () -> Boolean,
     initialVolume: Float,
     private val saveVolume: (Float) -> Unit,
 ) {
@@ -65,6 +70,8 @@ class Engine(
 
     private val output = AudioOutput(ctx)
     val eq = Equalizer()
+    private val tempo = Tempo()
+    private val loudness = LoudnessStore(ctx)
     private val am = ctx.getSystemService(AudioManager::class.java)
     private val main = Handler(Looper.getMainLooper())
 
@@ -84,6 +91,7 @@ class Engine(
         data object Reconfigure : Cmd
         data class Tempo(val speed: Float, val semis: Int) : Cmd
         data object ReleaseOutput : Cmd
+        data object Norm : Cmd
         data object Stop : Cmd
     }
 
@@ -99,7 +107,9 @@ class Engine(
     @Volatile private var semis = 0
     @Volatile private var volume = initialVolume.coerceIn(0f, 1f)
 
-    private fun prefs() = OutputPrefs(driver(), speed, 2f.pow(semis / 12f), volume)
+    // Speed and Transpose run inside Encore (see Tempo), so the output itself never changes for them.
+    private fun prefs() = OutputPrefs(driver(), 1f, 1f, volume)
+    private fun pitchRatio() = 2f.pow(semis / 12f)
 
     @Volatile private var decIndex = -1
     @Volatile private var decoder: Decoder? = null
@@ -114,11 +124,20 @@ class Engine(
     @Volatile private var segStart = 0L      // output frame where the heard track's segment starts
     @Volatile private var segFrame = 0L      // track frame at segStart
     @Volatile private var segRate = 44100
+    @Volatile private var segSpeed = 1f     // track frames per output frame
     @Volatile private var boundary = -1L     // output frame where decIndex's track begins (gapless)
     @Volatile private var boundaryRate = 44100
     @Volatile private var finished = false   // everything decoded, waiting for the DAC to finish
     @Volatile private var heardCounted = false
     @Volatile private var lastError: String? = null
+
+    // Normalizer, for the track being decoded.
+    private var meter: LoudnessMeter? = null
+    private var meterFromStart = false
+    private var known: Loudness? = null
+    @Volatile private var decGainDb = 0f
+    @Volatile private var heardGainDb = 0f
+    private var lastAdapt = 0.0
 
     private val wake = (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager)
         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "encore:play").apply { setReferenceCounted(false) }
@@ -204,6 +223,9 @@ class Engine(
         _state.update { it.copy(volume = volume) }
     }
     fun adjustVolume(delta: Float) = setVolume(volume + delta)
+    /** Ticks each time the volume keys are used, so the UI can show its volume panel. */
+    val volumeEvents = MutableStateFlow(0L)
+    fun showVolume() { volumeEvents.value = System.nanoTime() }
     val directActive get() = output.mode == OutputMode.Direct
 
     /** Grant flow from Settings: asks for USB permission again. */
@@ -214,10 +236,12 @@ class Engine(
     fun stop() = send(Cmd.Stop)
     /** Gives a USB DAC back to Android (e.g. when the app goes away); playback resumes where it was. */
     fun releaseOutput() = send(Cmd.ReleaseOutput)
+    /** The normalizer setting changed. */
+    fun normalizeChanged() = send(Cmd.Norm)
 
     private fun send(c: Cmd) {
         cmds.add(c)
-        if (c != Cmd.Play && c !is Cmd.Insert && c !is Cmd.Repeat && c !is Cmd.Tempo) source?.abort()
+        if (c != Cmd.Play && c !is Cmd.Insert && c !is Cmd.Repeat && c !is Cmd.Tempo && c != Cmd.Norm) source?.abort()
     }
 
     /** Position in the track being heard. */
@@ -225,7 +249,7 @@ class Engine(
         synchronized(lock) {
             val head = output.head()
             val rate = segRate.coerceAtLeast(1)
-            val frames = segFrame + (head - segStart).coerceAtLeast(0)
+            val frames = segFrame + ((head - segStart).coerceAtLeast(0) * segSpeed).toLong()
             val dur = _state.value.queue.getOrNull(heardIndex)?.durationMs ?: Long.MAX_VALUE
             return (frames * 1000 / rate).coerceIn(0, maxOf(0, dur))
         }
@@ -314,11 +338,16 @@ class Engine(
         if (!output.isOpen) {
             output.configure(d.format, prefs(), d.lossless)
             synchronized(lock) { segStart = 0; segRate = d.format.sampleRate }
+            applyGain(heard = true)
             publish()
         }
+        measure(chunk, d.format)
         if (playWhenReady) output.play()
         eq.process(chunk, d.format)
-        output.queue(chunk)
+        if (tempo.active) {
+            val o = tempo.process(chunk, d.format)
+            if (o.frames > 0) output.queue(o)
+        } else output.queue(chunk)
         decodedUpTo = chunk.startFrame + chunk.frames
         output.pump(yieldNow)
         maybePrefetch()
@@ -326,6 +355,13 @@ class Engine(
 
     /** Current decoder ran out: continue gaplessly with the next track if possible. */
     private fun onDecoderEnd() {
+        saveLoudness()
+        // Speed/Transpose holds a little audio back: let it out before the track boundary.
+        val ef = decoder?.format
+        if (tempo.active && ef != null && output.isOpen) {
+            val o = tempo.drain(ef)
+            if (o.frames > 0) { output.queue(o); output.pump { cmds.isNotEmpty() } }
+        }
         val nextIdx = when {
             repeat == RepeatMode.One -> decIndex
             decIndex + 1 < queue.size -> decIndex + 1
@@ -340,10 +376,12 @@ class Engine(
         decIndex = nextIdx
         openDecoder(0)
         val d = decoder ?: return
+        beginLoudness(fromStart = true)
         val f = output.format
         if (f != null && f == d.format && output.isOpen) {
             // Gapless: next track starts where this one's samples end.
             synchronized(lock) { boundary = output.queued; boundaryRate = d.format.sampleRate }
+            applyGain(heard = false)
         } else {
             // Different format: let the DAC finish, then switch.
             waitForDrain()
@@ -398,9 +436,12 @@ class Engine(
         decIndex = index
         output.flush()
         eq.reset()
+        tempo.set(speed, pitchRatio())
+        tempo.reset()
         synchronized(lock) {
             heardIndex = index
             segStart = 0
+            segSpeed = speed
             boundary = -1
             heardCounted = false
         }
@@ -412,8 +453,67 @@ class Engine(
             output.configure(d.format, prefs(), d.lossless)
         }
         synchronized(lock) { segFrame = decodedUpTo; segRate = d.format.sampleRate }
+        beginLoudness(fromStart = ms == 0L)
+        applyGain(heard = true)
+        eq.reset()
         startTarget = 0
         publish()
+    }
+
+    // ---- normalizer ----
+
+    private fun beginLoudness(fromStart: Boolean) {
+        val t = queue.getOrNull(decIndex) ?: return
+        val f = decoder?.format ?: return
+        meter = LoudnessMeter(f.sampleRate, f.channels)
+        meterFromStart = fromStart
+        lastAdapt = 0.0
+        known = loudness.get(t.id) ?: t.rgGain.takeIf { !it.isNaN() }?.let { Normalizer.fromReplayGain(it, t.rgPeak) }
+        decGainDb = if (!normalize()) 0f else Normalizer.gainDb(known ?: Loudness(Normalizer.GUESS_LUFS, 0f))
+    }
+
+    /**
+     * Puts the decoded track's gain where it belongs: the DAC's hardware volume when it has one
+     * (bit-perfect), else the digital stage. [heard]: that track is the one playing now.
+     */
+    private fun applyGain(heard: Boolean) {
+        if (output.hardwareGain) {
+            eq.gainDb = 0f
+            if (heard) { heardGainDb = decGainDb; output.setHardwareTrackGain(decGainDb) }
+        } else {
+            eq.gainDb = decGainDb
+            output.setHardwareTrackGain(0f)
+            if (heard) heardGainDb = decGainDb
+        }
+    }
+
+    /** Measures as it decodes; for a song never measured, the gain follows the measurement. */
+    private fun measure(c: PcmChunk, f: PcmFormat) {
+        val m = meter ?: return
+        m.push(c.data, c.frames, f.bitDepth)
+        if (known != null || !normalize()) return
+        val sec = m.seconds
+        if (sec < 3.0 || sec - lastAdapt < 1.0) return
+        val lufs = m.integrated()
+        if (lufs.isNaN()) return
+        val target = Normalizer.gainDb(Loudness(lufs.toFloat(), m.peak.toFloat()))
+        // First estimate lands at once (at 3 s); after that, glide at most 1 dB per second.
+        val step = if (lastAdapt == 0.0) 99f else (sec - lastAdapt).toFloat()
+        lastAdapt = sec
+        decGainDb += (target - decGainDb).coerceIn(-step, step)
+        applyGain(heard = decIndex == heardIndex && boundary < 0)
+    }
+
+    private fun saveLoudness() {
+        val m = meter ?: return
+        meter = null
+        val t = queue.getOrNull(decIndex) ?: return
+        val dur = t.durationMs / 1000.0
+        if (!(meterFromStart && m.seconds >= dur * 0.95) && m.seconds < maxOf(60.0, dur * 0.6)) return
+        val lufs = m.integrated()
+        if (lufs.isNaN()) return
+        val l = Loudness(lufs.toFloat(), m.peak.toFloat())
+        loudness.put(t.id, l)
     }
 
     private fun maybePrefetch() {
@@ -539,20 +639,24 @@ class Engine(
                 }
             }
             is Cmd.Tempo -> {
-                val wasTempo = speed != 1f || semis != 0
                 speed = c.speed; semis = c.semis
-                val nowTempo = speed != 1f || semis != 0
-                if (output.isOpen) {
-                    val p = prefs()
-                    val live = output.setTempo(p.speed, p.pitch)
-                    // Leaving Speed/Transpose: go back to the bit-perfect path if there is one.
-                    val regain = wasTempo && !nowTempo && driver() != Driver.MIXER
-                    if (!live || regain) {
-                        val pos = positionMs()
-                        output.close()
-                        if (queue.isNotEmpty()) startAt(heardIndex, pos)
-                        if (playWhenReady) output.play()
-                    }
+                // A slider drag sends many: only restart for the last one.
+                if (cmds.peek() is Cmd.Tempo) return
+                if ((decoder != null || output.isOpen) && queue.isNotEmpty()) {
+                    // Restart where we are, with the new speed and pitch. The output stays open
+                    // (Encore's USB driver keeps the DAC).
+                    val pos = positionMs()
+                    startAt(heardIndex, pos)
+                    if (playWhenReady) output.play()
+                } else tempo.set(speed, pitchRatio())
+            }
+            Cmd.Norm -> {
+                if (decoder != null) {
+                    known = known ?: queue.getOrNull(decIndex)?.let { loudness.get(it.id) }
+                    val m = meter
+                    val est = known ?: m?.integrated()?.takeIf { !it.isNaN() }?.let { Loudness(it.toFloat(), m.peak.toFloat()) }
+                    decGainDb = if (!normalize()) 0f else Normalizer.gainDb(est ?: Loudness(Normalizer.GUESS_LUFS, 0f))
+                    applyGain(heard = decIndex == heardIndex && boundary < 0)
                 }
             }
             Cmd.ReleaseOutput -> {
@@ -606,6 +710,8 @@ class Engine(
                 boundary = -1
                 heardIndex = decIndex.coerceAtLeast(0)
                 heardCounted = false
+                heardGainDb = decGainDb
+                if (output.hardwareGain) output.setHardwareTrackGain(decGainDb)
             }
         }
         val s = _state.value
@@ -663,6 +769,8 @@ class Engine(
             transpose = semis,
             volume = volume,
             eq = eq.active,
+            normDb = heardGainDb,
+            normHardware = output.hardwareGain,
         )
         if (n != _state.value) _state.value = n
     }

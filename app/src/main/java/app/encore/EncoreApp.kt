@@ -14,6 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 open class EncoreApp : Application() {
     lateinit var auth: GoogleAuth
@@ -38,9 +40,13 @@ open class EncoreApp : Application() {
             isLocal = storage::isLocal,
             onHeard = { library.recordPlay(it.id) },
             driver = { library.settings.value.driver },
+            normalize = { library.settings.value.normalize },
             initialVolume = library.settings.value.usbVolume,
             saveVolume = { v -> library.updateSettings { it.copy(usbVolume = v) } },
         )
+        scope.launch {
+            library.settings.map { it.normalize }.distinctUntilChanged().collect { engine.normalizeChanged() }
+        }
         scope.launch {
             library.eq.collect { engine.eq.config = EqConfig(it.enabled, it.bands); engine.refresh() }
         }

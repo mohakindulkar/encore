@@ -49,6 +49,9 @@ class Analyzer {
     /** Slowly falling peak caps per band (spectrum). */
     val peaks = FloatArray(bandCount)
     val wave = FloatArray(256)
+    private val waveRaw = FloatArray(256)
+    /** Smoothed low / mid / high energy, 0..1 (Waveform ribbons). */
+    val lmh = FloatArray(3)
     /** 0..1, low end energy. */
     var bass = 0f; private set
     /** 0..1, overall (auto-gained). */
@@ -92,17 +95,30 @@ class Analyzer {
             val d = 0.86f.pow(k60)
             for (i in bands.indices) { bands[i] *= d; peaks[i] *= d }
             for (i in wave.indices) wave[i] *= d
+            for (j in 0..2) lmh[j] *= d
             bass *= d; level *= d; beat *= d
             stepStars(0.05f)
             stepRings()
             return
         }
-        // Waveform: last 1024 samples into 256 points, auto-gained.
+        // Waveform: trigger on a rising zero crossing so the trace stands still, average 4 samples
+        // per point (drops fizz), auto-gain, then ease toward it so it flows instead of flickering.
+        var start = n - 1024 - 1
+        run {
+            var i = n - 1024 - 1
+            val lo = n - 2048 + 1
+            while (i > lo) { if (buf[i - 1] < 0f && buf[i] >= 0f) { start = i; return@run }; i-- }
+        }
         var wp = 0f
-        for (i in wave.indices) { val v = buf[n - 1024 + i * 4]; wave[i] = v; wp = max(wp, abs(v)) }
+        for (i in wave.indices) {
+            val b = start + i * 4
+            val v = (buf[b] + buf[b + 1] + buf[b + 2] + buf[b + 3]) * 0.25f
+            waveRaw[i] = v; wp = max(wp, abs(v))
+        }
         wavePeak = max(wp, wavePeak * 0.985f.pow(k60)).coerceAtLeast(0.02f)
         val wg = 0.95f / wavePeak
-        for (i in wave.indices) wave[i] *= wg
+        val ease = 1f - 0.45f.pow(k60)
+        for (i in wave.indices) wave[i] += (waveRaw[i] * wg - wave[i]) * ease
 
         var rms = 0f
         for (i in 0 until n) { val v = buf[i]; rms += v * v; re[i] = v * window[i]; im[i] = 0f }
@@ -144,6 +160,11 @@ class Analyzer {
             if (b < bassN) bassSum += bands[b]
         }
         val nb = if (bassN > 0) bassSum / bassN else 0f
+        run {
+            val k = 1f - 0.7f.pow(k60)
+            val r = arrayOf(0 until 12, 12 until 40, 40 until bandCount)
+            for (j in 0..2) { var sum = 0f; for (b in r[j]) sum += bands[b]; lmh[j] += (sum / r[j].count() - lmh[j]) * k }
+        }
         bass = bass * 0.4f + nb * 0.6f
         val lv = (20f * log10(rms + 1e-6f) + 40f) / 34f
         level = level * 0.6f + lv.coerceIn(0f, 1f) * 0.4f
@@ -240,20 +261,24 @@ object Vz { const val HALO = 0; const val SPECTRUM = 1; const val WAVEFORM = 2; 
 /** Styles drawn around the cover (Halo, Waveform). [artRadius] is the cover's radius in px. */
 @Composable
 fun CoverVisualizer(style: Int, a: Analyzer, c1: Color, c2: Color, artRadius: () -> Float, modifier: Modifier = Modifier) {
-    if (style != Vz.HALO && style != Vz.WAVEFORM) return
+    if (style != Vz.HALO) return
     Canvas(modifier) {
         a.frame.longValue
-        if (style == Vz.HALO) halo(a, c1, c2, artRadius()) else waveform(a, c1, c2)
+        halo(a, c1, c2, artRadius())
     }
 }
 
 /** Styles drawn full screen behind the player (Spectrum, Stardust). */
 @Composable
 fun BackdropVisualizer(style: Int, a: Analyzer, c1: Color, c2: Color, center: () -> Offset, artRadius: () -> Float, modifier: Modifier = Modifier) {
-    if (style != Vz.SPECTRUM && style != Vz.STARDUST) return
+    if (style != Vz.SPECTRUM && style != Vz.STARDUST && style != Vz.WAVEFORM) return
     Canvas(modifier) {
         a.frame.longValue
-        if (style == Vz.SPECTRUM) spectrum(a, c1, c2) else stardust(a, c1, c2, center(), artRadius())
+        when (style) {
+            Vz.SPECTRUM -> spectrum(a, c1, c2)
+            Vz.WAVEFORM -> waveform(a, c1, c2, center(), artRadius())
+            else -> stardust(a, c1, c2, center(), artRadius())
+        }
     }
 }
 
@@ -318,21 +343,75 @@ private fun DrawScope.spectrum(a: Analyzer, c1: Color, c2: Color) {
     )
 }
 
-private fun DrawScope.waveform(a: Analyzer, c1: Color, c2: Color) {
-    val mid = size.height / 2
-    val amp = size.height * 0.46f * (0.85f + 0.3f * a.beat)
+private fun DrawScope.waveform(a: Analyzer, c1: Color, c2: Color, c: Offset, artR: Float) {
+    val mid = c.y
+    val w = size.width
+    val h = min(size.height * 0.5f, w * 1.1f)
+    // Bell that's quiet under the cover and swells beside it, fading out at the screen edges.
+    val half = w / 2f
+    val core = (artR / half * 0.75f).coerceIn(0f, 0.9f)
+    fun bell(u: Float): Float {
+        val dn = abs(u * w - c.x) / half
+        val t = ((dn - core) / (1f - core)).coerceIn(0f, 1f)
+        return sin(PI.toFloat() * t).coerceAtLeast(0f).pow(1.3f) * 0.85f + 0.15f * sin(PI.toFloat() * u).let { it * it }
+    }
+    val t = a.time
+    val pts = 96
+    val punch = 1f + 0.55f * a.beat
+    // Three liquid ribbons: bass (wide, slow), mids, treble (tight, quick). Each is two drifting
+    // sines under a bell envelope, mirrored into a lens and added on top of the others.
+    val layers = listOf(
+        Triple(0, 1.1f, 0.9f), Triple(1, 2.3f, 1.7f), Triple(2, 4.2f, 2.9f),
+    )
+    val cols = listOf(c1, lerp(c1, c2, 0.5f), c2)
+    for ((j, freq, speed) in layers) {
+        val e = a.lmh[j]
+        val amp = h * 0.44f * (0.06f + e * (if (j == 0) 1.25f else 1.1f)) * punch
+        val top = Path(); val bot = Path()
+        for (k in 0..pts) {
+            val u = k / pts.toFloat()
+            val env = bell(u)
+            val wv = 0.62f * sin(2 * PI.toFloat() * (u * freq + t * speed * 0.35f)) +
+                0.38f * sin(2 * PI.toFloat() * (u * freq * 1.9f - t * speed * 0.22f + j * 0.37f))
+            val y = abs(wv) * amp * env
+            val x = u * w
+            if (k == 0) { top.moveTo(x, mid - y); bot.moveTo(x, mid + y) } else { top.lineTo(x, mid - y); bot.lineTo(x, mid + y) }
+        }
+        val lens = Path().apply {
+            addPath(top)
+            for (k in pts downTo 0) {
+                val u = k / pts.toFloat()
+                val env = bell(u)
+                val wv = 0.62f * sin(2 * PI.toFloat() * (u * freq + t * speed * 0.35f)) +
+                    0.38f * sin(2 * PI.toFloat() * (u * freq * 1.9f - t * speed * 0.22f + j * 0.37f))
+                lineTo(u * w, mid + abs(wv) * amp * env)
+            }
+            close()
+        }
+        val col = cols[j]
+        drawPath(lens, Brush.verticalGradient(listOf(col.copy(alpha = 0f), col.copy(alpha = 0.55f), col.copy(alpha = 0f)), mid - amp, mid + amp), blendMode = BlendMode.Plus)
+        drawPath(top, col, alpha = 0.75f, style = Stroke(2.5f, cap = StrokeCap.Round), blendMode = BlendMode.Plus)
+        drawPath(bot, col, alpha = 0.75f, style = Stroke(2.5f, cap = StrokeCap.Round), blendMode = BlendMode.Plus)
+    }
+    // The real signal, steadied: a thin glowing scope line through the middle.
     val p = Path()
     val n = a.wave.size
+    val sAmp = h * 0.22f * punch
     for (i in 0 until n) {
-        val x = i / (n - 1f) * size.width
-        val taper = sin(PI.toFloat() * i / (n - 1f)).coerceAtLeast(0f).pow(0.35f)
-        val y = mid + a.wave[i] * amp * taper
-        if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
+        val u = i / (n - 1f)
+        val taper = bell(u).coerceAtLeast(0f).pow(0.6f)
+        val y = mid + a.wave[i] * sAmp * taper
+        if (i == 0) p.moveTo(u * w, y) else p.lineTo(u * w, y)
     }
-    val brush = Brush.horizontalGradient(listOf(c1, c2, c1))
-    drawPath(p, brush, alpha = 0.3f + 0.3f * a.beat, style = Stroke(width = 26f + a.bass * 46f, cap = StrokeCap.Round), blendMode = BlendMode.Plus)
-    drawPath(p, brush, alpha = 0.65f, style = Stroke(width = 9f + a.beat * 6f, cap = StrokeCap.Round))
-    drawPath(p, Color.White, alpha = 0.9f, style = Stroke(width = 3f, cap = StrokeCap.Round))
+    drawPath(p, Brush.horizontalGradient(listOf(c1.copy(alpha = 0f), c1, c2, c2.copy(alpha = 0f))), alpha = 0.35f + 0.35f * a.beat,
+        style = Stroke(width = 14f + a.bass * 20f, cap = StrokeCap.Round), blendMode = BlendMode.Plus)
+    drawPath(p, Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0f), Color.White, Color.White.copy(alpha = 0f))), alpha = 0.9f,
+        style = Stroke(width = 3f, cap = StrokeCap.Round))
+    // Kick flash along the axis.
+    if (a.beat > 0.05f) drawRect(
+        Brush.verticalGradient(listOf(Color.Transparent, c1.copy(alpha = 0.25f * a.beat), Color.Transparent), mid - h * 0.2f, mid + h * 0.2f),
+        Offset(0f, mid - h * 0.2f), Size(w, h * 0.4f), blendMode = BlendMode.Plus,
+    )
 }
 
 /** Warp-speed starfield: kicks punch it into hyperspace and fire a shockwave off the cover. */

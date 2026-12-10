@@ -68,7 +68,7 @@ class Scanner(private val ctx: Context, private val drive: Drive, private val li
             val todo = ArrayList<Found>()
             for (f in audio) {
                 val o = old[f.file.id]
-                if (o != null && o.size == f.file.size && (o.md5 == f.file.md5 || o.modified == f.file.modified)) {
+                if (o != null && o.scanV >= SCAN_V && o.size == f.file.size && (o.md5 == f.file.md5 || o.modified == f.file.modified)) {
                     keep += o.copy(folderName = f.folderName, folderId = f.file.parent ?: o.folderId)
                 } else todo += f
             }
@@ -194,6 +194,8 @@ class Scanner(private val ctx: Context, private val drive: Drive, private val li
                         discNo = tag("DISCNUMBER")?.substringBefore('/')?.trim()?.toIntOrNull() ?: 1,
                         year = tag("DATE", "YEAR", "ORIGINALDATE")?.take(4)?.toIntOrNull() ?: 0,
                         genre = tag("GENRE") ?: "",
+                        rgGain = tag("REPLAYGAIN_TRACK_GAIN")?.let { parseDb(it) } ?: Float.NaN,
+                        rgPeak = tag("REPLAYGAIN_TRACK_PEAK")?.trim()?.toFloatOrNull() ?: 0f,
                     )
                     t.art = info.picture?.let { saveArt(t.albumKey, it.data) } ?: artFile(t.albumKey).takeIf { it.exists() }?.path
                     t
@@ -242,6 +244,9 @@ class Scanner(private val ctx: Context, private val drive: Drive, private val li
         }
     }
 
+    /** "-7.32 dB" → -7.32 */
+    private fun parseDb(s: String) = s.trim().removeSuffix("dB").removeSuffix("db").trim().replace(',', '.').toFloatOrNull()
+
     private val numPrefix = Regex("""^\s*(\d{1,3})\s*[-._)]?\s*""")
 
     private fun fallbackTrack(f: Found, rate: Int, bits: Int, durMs: Long, ch: Int): Track {
@@ -256,7 +261,7 @@ class Scanner(private val ctx: Context, private val drive: Drive, private val li
             trackNo = trackNo, discNo = 1, year = 0, genre = "",
             durationMs = durMs, sampleRate = rate, bitDepth = bits, channels = ch,
             size = file.size, md5 = file.md5, modified = file.modified, added = file.created.takeIf { it > 0 } ?: file.modified,
-            folderId = file.parent ?: "", folderName = f.folderName, art = null,
+            folderId = file.parent ?: "", folderName = f.folderName, art = null, scanV = SCAN_V,
         )
     }
 
@@ -278,3 +283,6 @@ class Scanner(private val ctx: Context, private val drive: Drive, private val li
         return all.map { t -> val a = artFor[t.albumKey]; if (a != t.art) t.copy(art = a) else t }
     }
 }
+
+/** Bump to make the next scan re-read every file's tags (2: ReplayGain). */
+private const val SCAN_V = 2

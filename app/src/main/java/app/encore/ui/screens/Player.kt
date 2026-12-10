@@ -103,6 +103,7 @@ import app.encore.ui.Dest
 import app.encore.ui.LocalNav
 import app.encore.ui.components.ArtImage
 import app.encore.ui.components.AudioPathCard
+import app.encore.ui.components.processingLabel
 import app.encore.ui.components.BlobBackdrop
 import app.encore.ui.components.EqBars
 import app.encore.ui.components.HeartButton
@@ -248,7 +249,7 @@ fun FullPlayer(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
     // Halo wants a round cover so the ring of bars sits evenly around it.
     val playT by animateFloatAsState(if (s.playWhenReady && !halo) 1f else 0f, spring(0.45f, 140f), label = "artmorph")
     val artFrac by animateFloatAsState(
-        when (vis) { Vz.HALO -> 0.6f; Vz.WAVEFORM -> 0.64f; Vz.STARDUST -> 0.7f; else -> 0.86f },
+        when (vis) { Vz.HALO -> 0.6f; Vz.WAVEFORM -> 0.6f; Vz.STARDUST -> 0.7f; else -> 0.86f },
         spring(0.6f, 200f), label = "artfrac",
     )
     // Cover centre and radius in this screen's coordinates, for the full-screen visualizers.
@@ -399,7 +400,7 @@ fun FullPlayer(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 QualityBadge(t.qualityLabel.uppercase(), t.hiRes)
                 val out = s.output
-                val bp = !s.eq && (out?.mode == OutputMode.BitPerfect ||
+                val bp = processingLabel(s) == null && (out?.mode == OutputMode.BitPerfect ||
                     (out?.mode == OutputMode.Direct && (out.hardwareVolume || s.volume >= 0.999f)))
                 AnimatedVisibility(bp, enter = scaleIn(spring(0.4f, 400f)) + fadeIn(), exit = fadeOut()) {
                     QualityBadge("BIT-PERFECT", true)
@@ -496,7 +497,7 @@ fun FullPlayer(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
                     Text("Signal path", style = MaterialTheme.typography.headlineSmall)
                 }
                 Spacer(Modifier.height(16.dp))
-                AudioPathCard(s.output, t.codec, eq = s.eq)
+                AudioPathCard(s.output, t.codec, processed = processingLabel(s))
                 Spacer(Modifier.height(12.dp))
                 Text(
                     "Drive sends the original file byte-for-byte. Encore decodes FLAC with its own decoder, so every sample stays exactly as it was ripped.",
@@ -633,7 +634,7 @@ fun TempoSheet(onDismiss: () -> Unit) {
             Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "Speed keeps the pitch; Transpose keeps the tempo. While either is on, audio goes through Android's mixer instead of bit-perfect output.",
+                    "Speed keeps the pitch; Transpose keeps the tempo. Both run inside Encore, so your output (Encore's USB driver too) stays the same; it just isn't bit-perfect while either is on.",
                     style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(12.dp))

@@ -266,8 +266,9 @@ fun QualityBadge(text: String, hi: Boolean, modifier: Modifier = Modifier) {
 
 /** Source → output → device, with signal dots flowing along the line when bit-perfect. */
 @Composable
-fun AudioPathCard(status: OutputStatus?, codec: String, modifier: Modifier = Modifier, eq: Boolean = false) {
+fun AudioPathCard(status: OutputStatus?, codec: String, modifier: Modifier = Modifier, processed: String? = null) {
     val direct = status?.mode == OutputMode.Direct
+    val eq = processed != null
     val bp = (status?.mode == OutputMode.BitPerfect || direct) && !eq
     val flow by rememberInfiniteTransition(label = "flow").animateFloat(
         0f, 1f, infiniteRepeatable(tween(1300, easing = LinearEasing)), label = "f",
@@ -286,8 +287,8 @@ fun AudioPathCard(status: OutputStatus?, codec: String, modifier: Modifier = Mod
             Spacer(Modifier.width(10.dp))
             Text(
                 when {
-                    eq && direct -> "EQ ON · ENCORE USB DRIVER"; eq && status?.mode == OutputMode.BitPerfect -> "EQ ON · ANDROID DIRECT"
-                    eq -> "EQ ON · SYSTEM MIXER"; direct -> "BIT-PERFECT · ENCORE USB DRIVER"; bp -> "BIT-PERFECT · ANDROID"; else -> "SYSTEM MIXER"
+                    eq && direct -> "$processed · ENCORE USB DRIVER"; eq && status?.mode == OutputMode.BitPerfect -> "$processed · ANDROID DIRECT"
+                    eq -> "$processed · SYSTEM MIXER"; direct -> "BIT-PERFECT · ENCORE USB DRIVER"; bp -> "BIT-PERFECT · ANDROID"; else -> "SYSTEM MIXER"
                 },
                 style = MonoLabel.copy(fontSize = 13.sp), color = accent,
             )
@@ -422,4 +423,19 @@ fun Pill(text: String, modifier: Modifier = Modifier, bg: Color = MaterialTheme.
         text, style = MaterialTheme.typography.labelMedium, color = fg,
         modifier = modifier.clip(CircleShape).background(bg).padding(horizontal = 12.dp, vertical = 6.dp),
     )
+}
+
+/** What Encore's own processing is doing to the sound, for the signal path; null when nothing. */
+fun processingLabel(s: app.encore.audio.PlayerState): String? {
+    val parts = buildList {
+        if (s.eq) add("EQ")
+        if (s.speed != 1f) add("SPEED")
+        if (s.transpose != 0) add("TRANSPOSE")
+        if (!s.normHardware && kotlin.math.abs(s.normDb) >= 0.05f) add("NORMALIZED")
+    }
+    return when (parts.size) {
+        0 -> null
+        1 -> if (parts[0] == "NORMALIZED") "NORMALIZED" else parts[0] + " ON"
+        else -> parts.joinToString(" + ")
+    }
 }

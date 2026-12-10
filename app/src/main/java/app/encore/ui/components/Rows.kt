@@ -37,6 +37,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -151,18 +153,22 @@ fun TrackMenu(t: Track, open: Boolean, fav: Boolean, onDismiss: () -> Unit) {
 }
 
 @Composable
-fun AlbumCard(a: Album, modifier: Modifier = Modifier, width: androidx.compose.ui.unit.Dp? = null) {
+fun AlbumCard(a: Album, modifier: Modifier = Modifier, width: androidx.compose.ui.unit.Dp? = null, playOnTap: Boolean = false) {
     val nav = LocalNav.current
+    val open = { nav.push(Dest.Album(a.key)) }
     Column(
         (if (width != null) modifier.width(width) else modifier)
-            .pressScale { nav.push(Dest.Album(a.key)) }
+            .then(if (playOnTap) Modifier.pressScale(onLongClick = open) { nav.play(a.tracks) } else Modifier.pressScale(onClick = open))
             .padding(6.dp),
     ) {
-        ArtImage(
-            a.art,
-            Modifier.fillMaxWidth().aspectRatio(1f).shared("album-art-${a.key}"),
-            RoundedCornerShape(28.dp), size = 400, placeholderKey = a.title,
-        )
+        Box {
+            ArtImage(
+                a.art,
+                Modifier.fillMaxWidth().aspectRatio(1f).shared("album-art-${a.key}"),
+                RoundedCornerShape(28.dp), size = 400, placeholderKey = a.title,
+            )
+            if (playOnTap) PlayDot(Modifier.align(Alignment.BottomEnd).padding(8.dp))
+        }
         Spacer(Modifier.height(8.dp))
         Text(a.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 4.dp))
         Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -197,5 +203,21 @@ fun ArtistRow(a: Artist, index: Int, modifier: Modifier = Modifier) {
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+/** Small play badge on cards that start playing when tapped (long-press opens them). */
+@Composable
+fun PlayDot(modifier: Modifier = Modifier, playing: Boolean = false) {
+    val scheme = MaterialTheme.colorScheme
+    Box(
+        modifier.size(36.dp).clip(PolygonShape(androidx.compose.material3.MaterialShapes.Cookie4Sided))
+            .background(scheme.primary),
+        contentAlignment = Alignment.Center,
+    ) {
+        androidx.compose.material3.Icon(
+            if (playing) androidx.compose.material.icons.Icons.Rounded.GraphicEq else androidx.compose.material.icons.Icons.Rounded.PlayArrow,
+            null, Modifier.size(20.dp), tint = scheme.onPrimary,
+        )
     }
 }

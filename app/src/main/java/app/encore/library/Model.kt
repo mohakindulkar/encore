@@ -24,6 +24,11 @@ data class Track(
     val folderId: String,
     val folderName: String,
     var art: String?,
+    /** ReplayGain track gain (dB) and peak from tags; NaN / 0 when absent. */
+    val rgGain: Float = Float.NaN,
+    val rgPeak: Float = 0f,
+    /** Scanner version that read this track (re-read when older). */
+    val scanV: Int = 0,
 ) {
     val ext: String get() = fileName.substringAfterLast('.', "").lowercase()
     val codec: String get() = when (ext) {
@@ -46,6 +51,8 @@ data class Track(
         put("d", durationMs); put("sr", sampleRate); put("bd", bitDepth); put("ch", channels)
         put("sz", size); put("md5", md5 ?: ""); put("m", modified); put("ad", added)
         put("fo", folderId); put("fn", folderName); put("art", art ?: "")
+        if (!rgGain.isNaN()) { put("rg", rgGain.toDouble()); put("rp", rgPeak.toDouble()) }
+        put("sv", scanV)
     }
 
     companion object {
@@ -59,6 +66,8 @@ data class Track(
             channels = o.optInt("ch", 2), size = o.optLong("sz"), md5 = o.optString("md5").ifBlank { null },
             modified = o.optLong("m"), added = o.optLong("ad"), folderId = o.optString("fo"),
             folderName = o.optString("fn"), art = o.optString("art").ifBlank { null },
+            rgGain = if (o.has("rg")) o.optDouble("rg").toFloat() else Float.NaN, rgPeak = o.optDouble("rp", 0.0).toFloat(),
+            scanV = o.optInt("sv"),
         )
     }
 }
