@@ -396,6 +396,8 @@ class UsbDac(val device: UsbDevice, private val conn: UsbDeviceConnection, val d
      * [v] 0..1, perceptual, plus [extraDb] (the normalizer's gain; a boost can't go past the DAC's
      * maximum). Returns false if the DAC has no volume control.
      */
+    @Volatile private var lastVol = Int.MIN_VALUE
+    @Volatile private var volFailures = 0
     fun setVolume(v: Float, extraDb: Float = 0f): Boolean {
         if (volUnit < 0) return false
         val db256 = if (v <= 0.001f) volMin else {
@@ -403,10 +405,14 @@ class UsbDac(val device: UsbDevice, private val conn: UsbDeviceConnection, val d
             ((db * 256f).roundToInt()).coerceIn(volMin, volMax)
         }
         val stepped = volMin + ((db256 - volMin) / volRes) * volRes
+        if (stepped == lastVol || volFailures >= 3) return true
         val b = byteArrayOf(stepped.toByte(), (stepped shr 8).toByte())
+        var ok = true
         for (ch in volChannels) {
-            conn.controlTransfer(0x21, if (desc.uac2) 0x01 else 0x01, (0x02 shl 8) or ch, (volUnit shl 8) or desc.acIface, b, 2, 1000)
+            if (conn.controlTransfer(0x21, 0x01, (0x02 shl 8) or ch, (volUnit shl 8) or desc.acIface, b, 2, 200) < 0) ok = false
         }
+        // A DAC that keeps refusing gets left alone rather than hammered.
+        if (ok) { lastVol = stepped; volFailures = 0 } else volFailures++
         return true
     }
 

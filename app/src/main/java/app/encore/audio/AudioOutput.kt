@@ -291,6 +291,8 @@ class AudioOutput(private val ctx: Context) {
 
     /** Normalizer gain for the DAC's hardware volume (dB); samples stay bit-perfect. */
     @Volatile private var hwTrackDb = 0f
+    @Volatile private var wantVol: Pair<Float, Float>? = null
+    private val volBusy = java.util.concurrent.atomic.AtomicBoolean(false)
     val hardwareGain get() = direct?.hasHardwareVolume == true
     fun setHardwareTrackGain(db: Float) {
         if (db == hwTrackDb) return
@@ -302,8 +304,23 @@ class AudioOutput(private val ctx: Context) {
         val d = direct ?: return
         if (d.hasHardwareVolume) {
             softGain = 1f
-            val extra = hwTrackDb
-            usbIo.execute { runCatching { d.setVolume(v, extra) } }
+            // Latest wins: one writer, at most one USB volume request in flight, ~30 a second max.
+            // Holding a volume key used to queue a request per step.
+            wantVol = v to hwTrackDb
+            if (volBusy.compareAndSet(false, true)) usbIo.execute {
+                try {
+                    while (true) {
+                        val w = wantVol ?: break
+                        wantVol = null
+                        val dac = direct ?: break
+                        runCatching { dac.setVolume(w.first, w.second) }
+                        Thread.sleep(30)
+                    }
+                } finally {
+                    volBusy.set(false)
+                    if (wantVol != null) applyVolume(volume)
+                }
+            }
         } else softGain = volumeGain(v)
     }
 

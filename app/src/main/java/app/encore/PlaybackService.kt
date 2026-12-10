@@ -21,6 +21,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.io.File
 
 /** Hosts the MediaSession: notification, lock screen, headset and Bluetooth buttons. */
@@ -32,7 +37,16 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         val engine = EncoreApp.instance.engine
         val player = EnginePlayer(engine)
-        scope.launch { engine.state.collect { player.refresh() } }
+        // Only what the session shows, at most ~8 updates a second: holding a volume key or a
+        // streaming download must not flood Android's media system (it runs the lock screen too).
+        scope.launch {
+            engine.state
+                .map { s -> SessionView(s.queue, s.index, s.playWhenReady, s.buffering, s.ended, s.shuffle, s.repeat,
+                    if (engine.directActive && EncoreApp.instance.library.settings.value.volumeKeys) (s.volume * EnginePlayer.VOL_STEPS).roundToInt() else -1) }
+                .distinctUntilChanged()
+                .conflate()
+                .collect { player.refresh(); delay(120) }
+        }
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -61,6 +75,10 @@ class EnginePlayer(private val engine: Engine) : SimpleBasePlayer(Looper.getMain
 
     fun refresh() = invalidateState()
 
+    // The playlist is rebuilt only when the queue itself changes (it can be thousands of songs).
+    private var itemsFor: List<app.encore.library.Track>? = null
+    private var items: List<MediaItemData> = emptyList()
+
     private val commands = Player.Commands.Builder().addAll(
         Player.COMMAND_PLAY_PAUSE, Player.COMMAND_STOP, Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
         Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_NEXT,
@@ -79,8 +97,8 @@ class EnginePlayer(private val engine: Engine) : SimpleBasePlayer(Looper.getMain
 
     override fun getState(): State {
         val s = engine.state.value
-        val direct = engine.directActive
-        val items = s.queue.mapIndexed { i, t ->
+        val direct = engine.directActive && EncoreApp.instance.library.settings.value.volumeKeys
+        if (itemsFor !== s.queue) { itemsFor = s.queue; items = s.queue.mapIndexed { i, t ->
             val meta = MediaMetadata.Builder()
                 .setTitle(t.title).setArtist(t.artist).setAlbumTitle(t.album).setAlbumArtist(t.albumArtist)
                 .setArtworkUri(t.art?.let { Uri.fromFile(File(it)) })
@@ -91,14 +109,15 @@ class EnginePlayer(private val engine: Engine) : SimpleBasePlayer(Looper.getMain
                 .setDurationUs(if (t.durationMs > 0) t.durationMs * 1000 else C.TIME_UNSET)
                 .setIsSeekable(true)
                 .build()
-        }
+        } }
+        val items = items
         val b = State.Builder()
             .setAvailableCommands(if (direct) volCommands else commands)
             .setPlaylist(items)
             .setPlayWhenReady(s.playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
             .setShuffleModeEnabled(s.shuffle)
             .setRepeatMode(when (s.repeat) { RepeatMode.Off -> Player.REPEAT_MODE_OFF; RepeatMode.All -> Player.REPEAT_MODE_ALL; RepeatMode.One -> Player.REPEAT_MODE_ONE })
-        if (direct) b.setDeviceInfo(remote).setDeviceVolume((s.volume * VOL_STEPS).toInt().coerceIn(0, VOL_STEPS))
+        if (direct) b.setDeviceInfo(remote).setDeviceVolume((s.volume * VOL_STEPS).roundToInt().coerceIn(0, VOL_STEPS))
         if (items.isEmpty()) {
             b.setPlaybackState(Player.STATE_IDLE)
         } else {
@@ -144,7 +163,10 @@ class EnginePlayer(private val engine: Engine) : SimpleBasePlayer(Looper.getMain
     }
 
     override fun handleSetDeviceVolume(deviceVolume: Int, flags: Int): ListenableFuture<*> {
-        engine.setVolume(deviceVolume / VOL_STEPS.toFloat()); return done()
+        // Ignore echoes of the volume we already have (some volume panels send it back).
+        val cur = (engine.state.value.volume * VOL_STEPS).roundToInt()
+        if (deviceVolume != cur) engine.setVolume(deviceVolume / VOL_STEPS.toFloat())
+        return done()
     }
 
     override fun handleIncreaseDeviceVolume(flags: Int): ListenableFuture<*> {
@@ -159,3 +181,8 @@ class EnginePlayer(private val engine: Engine) : SimpleBasePlayer(Looper.getMain
 
     companion object { const val VOL_STEPS = 25 }
 }
+
+private data class SessionView(
+    val queue: List<app.encore.library.Track>, val index: Int, val play: Boolean, val buffering: Boolean,
+    val ended: Boolean, val shuffle: Boolean, val repeat: RepeatMode, val volStep: Int,
+)

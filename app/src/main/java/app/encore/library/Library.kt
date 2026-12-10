@@ -40,6 +40,7 @@ data class Settings(
     val usbVolume: Float = 0.35f,
     val visualizer: Int = 0,
     val normalize: Boolean = true,
+    val volumeKeys: Boolean = true,
     val gapless: Boolean = true,
     val lastScan: Long = 0,
 )
@@ -201,6 +202,7 @@ class Library(private val ctx: Context) {
             usbVolume = prefs.getFloat("usbVolume", 0.35f),
             visualizer = prefs.getInt("visualizer", 0),
             normalize = prefs.getBoolean("normalize", true),
+            volumeKeys = prefs.getBoolean("volumeKeys", true),
             gapless = prefs.getBoolean("gapless", true),
             lastScan = prefs.getLong("lastScan", 0),
         )
@@ -219,6 +221,7 @@ class Library(private val ctx: Context) {
             .putFloat("usbVolume", s.usbVolume)
             .putInt("visualizer", s.visualizer)
             .putBoolean("normalize", s.normalize)
+            .putBoolean("volumeKeys", s.volumeKeys)
             .putBoolean("gapless", s.gapless)
             .putLong("lastScan", s.lastScan)
             .apply()

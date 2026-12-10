@@ -120,6 +120,11 @@ fun HomeScreen() {
                             first.take(1).uppercase(), style = MaterialTheme.typography.headlineSmall,
                             color = MaterialTheme.colorScheme.onPrimary,
                         )
+                        val upd by EncoreApp.instance.updater.state.collectAsState()
+                        if (upd is app.encore.Updater.State.Available) Box(
+                            Modifier.align(Alignment.TopEnd).size(16.dp).clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.error),
+                        )
                     }
                 }
                 Spacer(Modifier.height(16.dp))

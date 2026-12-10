@@ -206,61 +206,68 @@ private fun MainShell(onSignOut: suspend () -> Unit, startScan: (List<app.encore
                         }
                     }
 
-                    // Player: mini (with nav bar) <-> full, as one container transform.
                     val showChrome = stack.last() != Dest.Folders
-                    AnimatedContent(
-                        expanded && hasTrack,
-                        transitionSpec = {
-                            (fadeIn(tween(250, 80))) togetherWith fadeOut(tween(150)) using
-                                SizeTransform(clip = false) { _, _ -> spring(0.82f, 280f) }
-                        },
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                        label = "player",
-                    ) { full ->
-                        CompositionLocalProvider(LocalAnimScope provides this) {
-                            if (full) {
-                                FullPlayer(onCollapse = { expanded = false }, modifier = Modifier.fillMaxSize())
-                            } else if (showChrome) {
-                                Column(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .background(
-                                            androidx.compose.ui.graphics.Brush.verticalGradient(
-                                                listOf(Color.Transparent, MaterialTheme.colorScheme.background.copy(alpha = 0.92f), MaterialTheme.colorScheme.background),
-                                            ),
-                                        )
-                                        .padding(top = 28.dp)
-                                        .navigationBarsPadding().padding(bottom = 8.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
+                    // Player: two layers that each animate (and reverse) on their own, sharing the
+                    // cover art. No content swap, so an interrupted drag can't leave it half-way.
+                    val full = expanded && hasTrack
+                    if (showChrome) {
+                        AnimatedVisibility(
+                            !full,
+                            enter = fadeIn(tween(220, 60)) + slideInVertically(spring(0.85f, 380f)) { it / 3 },
+                            exit = fadeOut(tween(140)) + slideOutVertically(tween(220)) { it / 3 },
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        ) {
+                            CompositionLocalProvider(LocalAnimScope provides this) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                                        listOf(Color.Transparent, MaterialTheme.colorScheme.background.copy(alpha = 0.92f), MaterialTheme.colorScheme.background),
+                                    ),
+                                )
+                                .padding(top = 28.dp)
+                                .navigationBarsPadding().padding(bottom = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            val s = scan
+                            AnimatedVisibility(
+                                s != null && s.phase != ScanPhase.Done && s.phase != ScanPhase.Failed,
+                                enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut(),
+                            ) {
+                                Row(
+                                    Modifier.padding(bottom = 8.dp).clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.tertiaryContainer)
+                                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    val s = scan
-                                    AnimatedVisibility(
-                                        s != null && s.phase != ScanPhase.Done && s.phase != ScanPhase.Failed,
-                                        enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut(),
-                                    ) {
-                                        Row(
-                                            Modifier.padding(bottom = 8.dp).clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.tertiaryContainer)
-                                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            LoadingIndicator(Modifier.size(22.dp), color = MaterialTheme.colorScheme.onTertiaryContainer)
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(
-                                                "Updating library · ${s?.done ?: 0}/${s?.total ?: 0}",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                            )
-                                        }
-                                    }
-                                    AnimatedVisibility(
-                                        hasTrack,
-                                        enter = slideInVertically(spring(0.6f, 300f)) { it } + fadeIn(),
-                                        exit = slideOutVertically { it } + fadeOut(),
-                                    ) { MiniPlayer(Modifier.padding(bottom = 10.dp)) }
-                                    NavBar(stack.first(), stack.size == 1) { nav.tab(it) }
+                                    LoadingIndicator(Modifier.size(22.dp), color = MaterialTheme.colorScheme.onTertiaryContainer)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "Updating library · ${s?.done ?: 0}/${s?.total ?: 0}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    )
                                 }
-                            } else Spacer(Modifier.height(0.dp))
+                            }
+                            AnimatedVisibility(
+                                hasTrack,
+                                enter = slideInVertically(spring(0.6f, 300f)) { it } + fadeIn(),
+                                exit = slideOutVertically { it } + fadeOut(),
+                            ) { MiniPlayer(Modifier.padding(bottom = 10.dp)) }
+                            NavBar(stack.first(), stack.size == 1) { nav.tab(it) }
+                        }
+                            }
+                        }
+                    }
+                    AnimatedVisibility(
+                        full,
+                        enter = fadeIn(tween(220)) + slideInVertically(spring(0.85f, 320f)) { it / 4 },
+                        exit = fadeOut(tween(180)) + slideOutVertically(tween(240)) { it / 4 },
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        CompositionLocalProvider(LocalAnimScope provides this) {
+                            FullPlayer(onCollapse = { expanded = false }, modifier = Modifier.fillMaxSize())
                         }
                     }
                 }

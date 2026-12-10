@@ -21,6 +21,7 @@ import java.io.InterruptedIOException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 enum class RepeatMode { Off, All, One }
 
@@ -217,11 +218,16 @@ class Engine(
 
     /** Encore's own volume (USB driver only). Applies immediately. */
     fun setVolume(v: Float) {
-        volume = v.coerceIn(0f, 1f)
+        val nv = (v.coerceIn(0f, 1f) * 1000).roundToInt() / 1000f
+        if (nv == volume && _state.value.volume == nv) return
+        volume = nv
         output.setVolume(volume)
-        saveVolume(volume)
+        // Saved once the keys go quiet, not on every step.
+        main.removeCallbacks(saveVolumeNow)
+        main.postDelayed(saveVolumeNow, 600)
         _state.update { it.copy(volume = volume) }
     }
+    private val saveVolumeNow = Runnable { saveVolume(volume) }
     fun adjustVolume(delta: Float) = setVolume(volume + delta)
     /** Ticks each time the volume keys are used, so the UI can show its volume panel. */
     val volumeEvents = MutableStateFlow(0L)
@@ -500,7 +506,10 @@ class Engine(
         // First estimate lands at once (at 3 s); after that, glide at most 1 dB per second.
         val step = if (lastAdapt == 0.0) 99f else (sec - lastAdapt).toFloat()
         lastAdapt = sec
-        decGainDb += (target - decGainDb).coerceIn(-step, step)
+        val next = decGainDb + (target - decGainDb).coerceIn(-step, step)
+        // The DAC's volume is only touched for changes you could hear (>= 0.5 dB).
+        if (output.hardwareGain && kotlin.math.abs(next - heardGainDb) < 0.5f && lastAdapt > 3.5) { decGainDb = next; return }
+        decGainDb = next
         applyGain(heard = decIndex == heardIndex && boundary < 0)
     }
 

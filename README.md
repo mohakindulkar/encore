@@ -18,6 +18,7 @@ A lossless music player for Android that plays your FLAC library straight from G
 - **Its own volume panel.** While Encore drives the DAC, the volume keys pop up Encore's volume pill (drag it too).
 - **Parametric EQ.** Up to 10 bands (peak, low shelf, high shelf) with frequency, gain and Q. Drag the dots on the response curve, which draws over the live spectrum. 13 built-in presets, and you can save your own (long-press one to delete it). It runs in double precision before every output, Encore's USB driver included, with automatic headroom so boosts never clip and TPDF dither for 16-bit output. Output isn't bit-perfect while the EQ is on; turn it off and it is again. Open it from the player's top bar or Settings.
 - **High refresh rate.** Encore asks for the display's fastest mode (120 Hz on most phones), so animations aren't held at 60 Hz.
+- **In-app updates.** Settings → About checks this repo (dist/version.json via GitHub's API) and shows "New update dropped!" with an Update button; the APK downloads and installs in place. A red dot on the Home avatar means an update is waiting. To release: bump versionCode/versionName, rebuild, copy the APK to dist/Encore.apk and update dist/version.json.
 - **Home plays on tap.** Tap a mix or album on Home to play it; long-press to open it.
 - **Gapless** between tracks of the same format.
 - **Favourites go offline.** Heart a song and it is downloaded. Un-heart it and the download is released.

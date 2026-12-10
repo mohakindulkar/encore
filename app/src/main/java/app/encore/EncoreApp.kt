@@ -24,6 +24,7 @@ open class EncoreApp : Application() {
     lateinit var storage: Storage
     lateinit var scanner: Scanner
     lateinit var engine: Engine
+    lateinit var updater: Updater
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     override fun onCreate() {
@@ -34,6 +35,8 @@ open class EncoreApp : Application() {
         library = Library(this)
         storage = Storage(this, drive)
         scanner = Scanner(this, drive, library)
+        updater = Updater(this)
+        scope.launch { updater.check(quiet = true) }
         engine = Engine(
             ctx = this,
             openSource = storage::open,

@@ -36,6 +36,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.runtime.LaunchedEffect
+import app.encore.Updater
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -170,10 +174,17 @@ fun SettingsScreen(onSignOut: suspend () -> Unit) {
                             Text("${(player.volume * 100).toInt()}%", style = MaterialTheme.typography.titleMedium, color = scheme.primary)
                         }
                         Slider(player.volume, { app.engine.setVolume(it) })
-                        Text(
-                            "Your phone's volume buttons control this while Encore drives the DAC.",
-                            style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
-                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Volume keys control Encore", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Your phone's volume buttons change this volume and show Encore's volume panel.",
+                                    style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(settings.volumeKeys, { on -> app.library.updateSettings { it.copy(volumeKeys = on) }; app.engine.refresh() })
+                        }
                     }
                 }
             }
@@ -250,11 +261,13 @@ fun SettingsScreen(onSignOut: suspend () -> Unit) {
             item { Label("About") }
             item {
                 Card {
-                    Text("Encore 1.3", style = MaterialTheme.typography.titleMedium)
+                    Text("Encore ${app.updater.currentName}", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "FLAC is decoded by Encore's own decoder (integer samples, exactly as stored). Other formats use Android's decoders.",
                         style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
                     )
+                    Spacer(Modifier.height(16.dp))
+                    UpdateSection()
                 }
             }
             item {
@@ -341,5 +354,64 @@ private fun ActionChip(text: String, icon: androidx.compose.ui.graphics.vector.I
     ) {
         if (icon != null) { Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer); Spacer(Modifier.width(6.dp)) }
         Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSecondaryContainer)
+    }
+}
+
+/** "New update dropped!" with an Update button, or a greyed one when you're up to date. */
+@Composable
+private fun UpdateSection() {
+    val app = EncoreApp.instance
+    val st by app.updater.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    val scheme = MaterialTheme.colorScheme
+    LaunchedEffect(Unit) { if (st is Updater.State.Idle) app.updater.check(quiet = false) }
+    val available = st as? Updater.State.Available
+    val pulse by rememberInfiniteTransition(label = "upd").animateFloat(
+        1f, 1.06f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(700), androidx.compose.animation.core.RepeatMode.Reverse), label = "p",
+    )
+    androidx.compose.animation.AnimatedContent(st::class, label = "updstate") { _ ->
+        Column {
+            when (val s = st) {
+                is Updater.State.Available -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(10.dp).clip(PolygonShape(MaterialShapes.Sunny)).background(scheme.tertiary))
+                        Spacer(Modifier.width(8.dp))
+                        Text("New update dropped!", style = MaterialTheme.typography.titleLarge, color = scheme.tertiary)
+                    }
+                    Text("Encore ${s.versionName}" + if (s.notes.isNotBlank()) " · ${s.notes}" else "",
+                        style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                }
+                is Updater.State.Downloading -> {
+                    Text("Downloading ${s.versionName}… ${(s.progress * 100).toInt()}%", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(10.dp))
+                    androidx.compose.material3.LinearWavyProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth())
+                }
+                is Updater.State.Installing -> Text("Installing… confirm on the next screen", style = MaterialTheme.typography.titleMedium)
+                is Updater.State.Checking -> Text("Checking for updates…", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                is Updater.State.UpToDate -> Text("You're on the latest version", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                is Updater.State.Failed -> Text(s.message, style = MaterialTheme.typography.bodyMedium, color = scheme.error)
+                Updater.State.Idle -> Unit
+            }
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    val enabled = available != null
+    val bg by androidx.compose.animation.animateColorAsState(if (enabled) scheme.primary else scheme.onSurface.copy(alpha = 0.12f), label = "ub")
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.height(52.dp).weight(1f)
+                .graphicsLayer { val k = if (enabled) pulse else 1f; scaleX = k; scaleY = k }
+                .clip(CircleShape).background(bg)
+                .bouncyClick(enabled = enabled) { scope.launch { app.updater.downloadAndInstall() } },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                if (enabled) "Update to ${available!!.versionName}" else "Up to date",
+                style = MaterialTheme.typography.titleMedium,
+                color = if (enabled) scheme.onPrimary else scheme.onSurface.copy(alpha = 0.38f),
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        androidx.compose.material3.TextButton(onClick = { scope.launch { app.updater.check() } }) { Text("Check") }
     }
 }

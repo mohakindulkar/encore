@@ -83,7 +83,8 @@ class MainActivity : ComponentActivity() {
     /** While Encore's USB driver holds the DAC, the volume keys drive Encore's volume. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val engine = (application as EncoreApp).engine
-        if (engine.directActive && (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+        val keys = (application as EncoreApp).library.settings.value.volumeKeys
+        if (keys && engine.directActive && (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
             if (event.action == KeyEvent.ACTION_DOWN) {
                 engine.adjustVolume(if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) 0.04f else -0.04f)
                 engine.showVolume()
