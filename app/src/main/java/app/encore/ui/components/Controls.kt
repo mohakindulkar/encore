@@ -266,9 +266,9 @@ fun QualityBadge(text: String, hi: Boolean, modifier: Modifier = Modifier) {
 
 /** Source → output → device, with signal dots flowing along the line when bit-perfect. */
 @Composable
-fun AudioPathCard(status: OutputStatus?, codec: String, modifier: Modifier = Modifier) {
+fun AudioPathCard(status: OutputStatus?, codec: String, modifier: Modifier = Modifier, eq: Boolean = false) {
     val direct = status?.mode == OutputMode.Direct
-    val bp = status?.mode == OutputMode.BitPerfect || direct
+    val bp = (status?.mode == OutputMode.BitPerfect || direct) && !eq
     val flow by rememberInfiniteTransition(label = "flow").animateFloat(
         0f, 1f, infiniteRepeatable(tween(1300, easing = LinearEasing)), label = "f",
     )
@@ -285,7 +285,10 @@ fun AudioPathCard(status: OutputStatus?, codec: String, modifier: Modifier = Mod
             )
             Spacer(Modifier.width(10.dp))
             Text(
-                when { direct -> "BIT-PERFECT · ENCORE USB DRIVER"; bp -> "BIT-PERFECT · ANDROID"; else -> "SYSTEM MIXER" },
+                when {
+                    eq && direct -> "EQ ON · ENCORE USB DRIVER"; eq && status?.mode == OutputMode.BitPerfect -> "EQ ON · ANDROID DIRECT"
+                    eq -> "EQ ON · SYSTEM MIXER"; direct -> "BIT-PERFECT · ENCORE USB DRIVER"; bp -> "BIT-PERFECT · ANDROID"; else -> "SYSTEM MIXER"
+                },
                 style = MonoLabel.copy(fontSize = 13.sp), color = accent,
             )
         }

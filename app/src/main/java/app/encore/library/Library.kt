@@ -11,6 +11,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import app.encore.audio.BuiltInPresets
+import app.encore.audio.EqBand
+import app.encore.audio.EqPreset
+import app.encore.audio.bandsFromJson
+import app.encore.audio.bandsToJson
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -37,6 +42,16 @@ data class Settings(
     val gapless: Boolean = true,
     val lastScan: Long = 0,
 )
+
+data class EqState(
+    val enabled: Boolean = false,
+    val bands: List<EqBand> = BuiltInPresets[0].bands,
+    /** Name of the preset the bands came from, null once edited. */
+    val preset: String? = "Flat",
+    val custom: List<EqPreset> = emptyList(),
+) {
+    val allPresets get() = BuiltInPresets + custom
+}
 
 enum class SmartKind { Favorites, Daily, MostPlayed, RecentlyAdded, RecentlyPlayed, HiRes, Forgotten, Marathon }
 
@@ -67,6 +82,32 @@ class Library(private val ctx: Context) {
     val settings: StateFlow<Settings> = _settings
 
     private var saveStatsJob: Job? = null
+
+    private val _eq = MutableStateFlow(readEq())
+    val eq: StateFlow<EqState> = _eq
+
+    private fun readEq(): EqState = runCatching {
+        val bands = prefs.getString("eqBands", null)?.let { bandsFromJson(JSONArray(it)) }?.takeIf { it.isNotEmpty() }
+        val custom = prefs.getString("eqCustom", null)?.let { a -> JSONArray(a).let { arr -> List(arr.length()) { EqPreset.fromJson(arr.getJSONObject(it)) } } }
+        EqState(
+            enabled = prefs.getBoolean("eqEnabled", false),
+            bands = bands ?: BuiltInPresets[0].bands,
+            preset = if (prefs.contains("eqPreset")) prefs.getString("eqPreset", null) else "Flat",
+            custom = custom ?: emptyList(),
+        )
+    }.getOrDefault(EqState())
+
+    fun updateEq(f: (EqState) -> EqState) {
+        val e = f(_eq.value)
+        _eq.value = e
+        val custom = JSONArray().apply { e.custom.forEach { put(it.toJson()) } }
+        prefs.edit()
+            .putBoolean("eqEnabled", e.enabled)
+            .putString("eqBands", bandsToJson(e.bands).toString())
+            .putString("eqPreset", e.preset)
+            .putString("eqCustom", custom.toString())
+            .apply()
+    }
 
     init {
         scope.launch {

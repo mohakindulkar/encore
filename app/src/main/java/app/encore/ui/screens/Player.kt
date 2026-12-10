@@ -63,6 +63,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
@@ -308,6 +309,9 @@ fun FullPlayer(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
                         modifier = Modifier.clickable { onCollapse(); nav.push(Dest.Album(t.albumKey)) },
                     )
                 }
+                IconButton(onClick = { onCollapse(); nav.push(Dest.Eq) }) {
+                    Icon(Icons.Rounded.GraphicEq, "Equalizer", tint = if (s.eq) scheme.primary else LocalContentColor.current)
+                }
                 if (s.output?.mode == OutputMode.Direct) {
                     IconButton(onClick = { showTempo = true }) { Icon(Icons.AutoMirrored.Rounded.VolumeUp, "Volume") }
                 }
@@ -395,8 +399,8 @@ fun FullPlayer(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 QualityBadge(t.qualityLabel.uppercase(), t.hiRes)
                 val out = s.output
-                val bp = out?.mode == OutputMode.BitPerfect ||
-                    (out?.mode == OutputMode.Direct && (out.hardwareVolume || s.volume >= 0.999f))
+                val bp = !s.eq && (out?.mode == OutputMode.BitPerfect ||
+                    (out?.mode == OutputMode.Direct && (out.hardwareVolume || s.volume >= 0.999f)))
                 AnimatedVisibility(bp, enter = scaleIn(spring(0.4f, 400f)) + fadeIn(), exit = fadeOut()) {
                     QualityBadge("BIT-PERFECT", true)
                 }
@@ -492,7 +496,7 @@ fun FullPlayer(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
                     Text("Signal path", style = MaterialTheme.typography.headlineSmall)
                 }
                 Spacer(Modifier.height(16.dp))
-                AudioPathCard(s.output, t.codec)
+                AudioPathCard(s.output, t.codec, eq = s.eq)
                 Spacer(Modifier.height(12.dp))
                 Text(
                     "Drive sends the original file byte-for-byte. Encore decodes FLAC with its own decoder, so every sample stays exactly as it was ripped.",

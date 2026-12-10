@@ -40,6 +40,8 @@ data class PlayerState(
     val transpose: Int = 0,
     /** Encore's own volume, used while its USB driver drives the DAC. */
     val volume: Float = 0.35f,
+    /** The EQ is on and changing the sound (so output isn't bit-perfect). */
+    val eq: Boolean = false,
 ) {
     val current: Track? get() = queue.getOrNull(index)
 }
@@ -62,6 +64,7 @@ class Engine(
     val state: StateFlow<PlayerState> = _state
 
     private val output = AudioOutput(ctx)
+    val eq = Equalizer()
     private val am = ctx.getSystemService(AudioManager::class.java)
     private val main = Handler(Looper.getMainLooper())
 
@@ -314,6 +317,7 @@ class Engine(
             publish()
         }
         if (playWhenReady) output.play()
+        eq.process(chunk, d.format)
         output.queue(chunk)
         decodedUpTo = chunk.startFrame + chunk.frames
         output.pump(yieldNow)
@@ -393,6 +397,7 @@ class Engine(
         if (index !in queue.indices) { publish(); return }
         decIndex = index
         output.flush()
+        eq.reset()
         synchronized(lock) {
             heardIndex = index
             segStart = 0
@@ -657,9 +662,13 @@ class Engine(
             speed = speed,
             transpose = semis,
             volume = volume,
+            eq = eq.active,
         )
         if (n != _state.value) _state.value = n
     }
+
+    /** Re-publishes state (e.g. after the EQ changed). */
+    fun refresh() = main.post { publish() }
 
     fun clearError() { lastError = null; _state.update { it.copy(error = null) } }
 }

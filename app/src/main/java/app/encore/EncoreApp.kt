@@ -2,6 +2,7 @@ package app.encore
 
 import android.app.Application
 import app.encore.audio.Engine
+import app.encore.audio.EqConfig
 import app.encore.drive.Drive
 import app.encore.drive.GoogleAuth
 import app.encore.library.Library
@@ -40,6 +41,9 @@ open class EncoreApp : Application() {
             initialVolume = library.settings.value.usbVolume,
             saveVolume = { v -> library.updateSettings { it.copy(usbVolume = v) } },
         )
+        scope.launch {
+            library.eq.collect { engine.eq.config = EqConfig(it.enabled, it.bands); engine.refresh() }
+        }
         scope.launch {
             library.loaded.first { it }
             if (library.settings.value.signedIn) syncOffline()

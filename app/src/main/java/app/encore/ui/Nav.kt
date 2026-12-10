@@ -22,6 +22,7 @@ sealed interface Dest {
     data object Search : Dest
     data object Settings : Dest
     data object Folders : Dest
+    data object Eq : Dest
 }
 
 val Tabs = listOf(Dest.Home, Dest.Albums, Dest.Artists, Dest.Songs)

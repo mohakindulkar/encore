@@ -12,6 +12,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
+import app.encore.audio.BuiltInPresets
+import app.encore.audio.EqPreset
 import app.encore.EncoreApp
 import app.encore.audio.OutputMode
 import app.encore.audio.OutputStatus
@@ -189,6 +191,18 @@ class Screenshots {
     @Test fun settings() {
         playing(); content(); rule.mainClock.advanceTimeBy(500)
         rule.onNodeWithText("A").performClick(); shot("08_settings", 2000)
+    }
+
+    @Test fun equalizer() {
+        playing()
+        val v = BuiltInPresets.first { it.name == "V-Shape" }
+        app.library.updateEq { it.copy(enabled = true, bands = v.bands, preset = v.name,
+            custom = listOf(EqPreset("My IEMs", v.bands.mapIndexed { i, b -> if (i == 6) b.copy(gain = 3f) else b }))) }
+        content(); rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText(tracks.filter { it.album == tracks[21].album }[2].title).performClick()
+        rule.mainClock.advanceTimeBy(2000)
+        rule.onNodeWithContentDescription("Equalizer").performClick()
+        shot("09_equalizer", 2000)
     }
 
     @Test fun welcome() {

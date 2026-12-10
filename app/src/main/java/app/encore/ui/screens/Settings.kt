@@ -32,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -159,7 +160,7 @@ fun SettingsScreen(onSignOut: suspend () -> Unit) {
                         }
                     }
                     Spacer(Modifier.height(16.dp))
-                    if (player.output != null) AudioPathCard(player.output, player.current?.codec ?: "")
+                    if (player.output != null) AudioPathCard(player.output, player.current?.codec ?: "", eq = player.eq)
                     else Text("Play something to see the signal path.", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                     if (player.output?.mode == OutputMode.Direct) {
                         Spacer(Modifier.height(16.dp))
@@ -173,6 +174,25 @@ fun SettingsScreen(onSignOut: suspend () -> Unit) {
                             style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
                         )
                     }
+                }
+            }
+
+            item { Label("Equalizer") }
+            item {
+                val eqs by app.library.eq.collectAsState()
+                Card {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Parametric EQ", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                if (eqs.enabled) (eqs.preset ?: "Custom") + " · ${eqs.bands.size} bands" else "Off",
+                                style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(eqs.enabled, { on -> app.library.updateEq { it.copy(enabled = on) } })
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    ActionChip("Open equalizer") { nav.push(Dest.Eq) }
                 }
             }
 
@@ -207,7 +227,7 @@ fun SettingsScreen(onSignOut: suspend () -> Unit) {
             item { Label("About") }
             item {
                 Card {
-                    Text("Encore 1.1", style = MaterialTheme.typography.titleMedium)
+                    Text("Encore 1.2", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "FLAC is decoded by Encore's own decoder (integer samples, exactly as stored). Other formats use Android's decoders.",
                         style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,

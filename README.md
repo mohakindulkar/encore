@@ -5,7 +5,7 @@ A lossless music player for Android that plays your FLAC library straight from G
 | | | |
 |---|---|---|
 | ![](docs/01_home.png) | ![](docs/06_now_playing_halo.png) | ![](docs/07c_now_playing_stardust.png) |
-| ![](docs/07_now_playing_spectrum.png) | ![](docs/07b_now_playing_waveform.png) | ![](docs/05_album.png) |
+| ![](docs/07_now_playing_spectrum.png) | ![](docs/07b_now_playing_waveform.png) | ![](docs/09_equalizer.png) |
 
 ## What it does
 - **Sign in with Google, pick a folder.** Everything inside it, subfolders included, becomes your library: albums, artists and songs, with tags and cover art (embedded, or `cover.jpg`/`folder.jpg` in the folder).
@@ -14,6 +14,8 @@ A lossless music player for Android that plays your FLAC library straight from G
 - **Its own USB audio driver.** Like UAPP and HiBy Music, Encore can drive a USB DAC itself (USB Audio Class 1 and 2): it detaches Android's audio driver and sends isochronous packets straight from its buffer over usbfs, with packet sizes following the DAC's feedback endpoint. No Android mixer, resampler or volume touches the samples, on any Android version, at every rate the DAC supports. Volume uses the DAC's hardware volume control when it has one; otherwise it's digital and bit-perfect at 100%. The phone's volume keys control it.
 - **Or Android's bit-perfect mode (Android 14+)**, `AudioManager.setPreferredMixerAttributes` with `MIXER_BEHAVIOR_BIT_PERFECT`, if your phone offers it. The **Signal path** sheet shows the file, stream and output, and says plainly why a track isn't bit-perfect.
 - **Speed and Transpose.** Right in the player: speed 0.5–2× (keeps pitch) and transpose ±12 semitones (keeps tempo). While either is on, audio goes through Android's mixer.
+- **Parametric EQ.** Up to 10 bands (peak, low shelf, high shelf) with frequency, gain and Q. Drag the dots on the response curve, which draws over the live spectrum. 13 built-in presets, and you can save your own (long-press one to delete it). It runs in double precision before every output, Encore's USB driver included, with automatic headroom so boosts never clip and TPDF dither for 16-bit output. Output isn't bit-perfect while the EQ is on; turn it off and it is again. Open it from the player's top bar or Settings.
+- **High refresh rate.** Encore asks for the display's fastest mode (120 Hz on most phones), so animations aren't held at 60 Hz.
 - **Gapless** between tracks of the same format.
 - **Favourites go offline.** Heart a song and it is downloaded. Un-heart it and the download is released.
 - **Auto playlists.** Daily Mix (changes daily, leans on artists you play), Favourites, On Repeat, Jump Back In, Fresh Drops, Hi-Res Lounge, Lost & Found, The Long Haul.

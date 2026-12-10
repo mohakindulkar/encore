@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        requestTopRefreshRate()
         setContent {
             EncoreRoot(
                 signIn = signIn,
@@ -54,6 +55,29 @@ class MainActivity : ComponentActivity() {
                 onSignOut = ::signOut,
             )
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        requestTopRefreshRate()
+    }
+
+    /**
+     * Asks for the display's fastest mode (120 Hz and up) at the current resolution. Many phones
+     * hold apps at 60 Hz unless the app asks; the system still drops the rate when nothing moves.
+     */
+    private fun requestTopRefreshRate() {
+        val display = (if (Build.VERSION.SDK_INT >= 30) display else null)
+            ?: @Suppress("DEPRECATION") windowManager.defaultDisplay ?: return
+        val cur = display.mode
+        val best = display.supportedModes
+            .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+            .maxByOrNull { it.refreshRate } ?: return
+        val lp = window.attributes
+        if (lp.preferredDisplayModeId == best.modeId && lp.preferredRefreshRate == best.refreshRate) return
+        lp.preferredDisplayModeId = best.modeId
+        lp.preferredRefreshRate = best.refreshRate
+        window.attributes = lp
     }
 
     /** While Encore's USB driver holds the DAC, the volume keys drive Encore's volume. */

@@ -68,6 +68,7 @@ import app.encore.ui.components.ArtCache
 import app.encore.ui.components.PolygonShape
 import app.encore.ui.components.bouncyClick
 import app.encore.ui.components.funShape
+import app.encore.ui.screens.EqScreen
 import app.encore.ui.screens.AlbumScreen
 import app.encore.ui.screens.AlbumsScreen
 import app.encore.ui.screens.ArtistScreen
@@ -195,6 +196,7 @@ private fun MainShell(onSignOut: suspend () -> Unit, startScan: (List<app.encore
                                 is Dest.Smart -> SmartScreen(dest.kind)
                                 Dest.Search -> SearchScreen()
                                 Dest.Settings -> SettingsScreen(onSignOut)
+                                Dest.Eq -> EqScreen()
                                 Dest.Folders -> FolderPickerScreen(settings.folders, onBack = { nav.pop() }) { f ->
                                     nav.pop(); startScan(f)
                                 }
