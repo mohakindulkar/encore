@@ -41,6 +41,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Piano
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -52,7 +57,11 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
@@ -75,7 +84,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -95,8 +108,10 @@ import app.encore.ui.components.HeartButton
 import app.encore.ui.components.MorphPlayButton
 import app.encore.ui.components.MorphShape
 import app.encore.ui.components.QualityBadge
-import app.encore.ui.components.Visualizer
+import app.encore.ui.components.BackdropVisualizer
+import app.encore.ui.components.CoverVisualizer
 import app.encore.ui.components.VisualizerNames
+import app.encore.ui.components.Vz
 import app.encore.ui.components.WavySeekBar
 import app.encore.ui.components.bouncyClick
 import app.encore.ui.components.formatTime
@@ -106,6 +121,7 @@ import app.encore.ui.theme.MonoLabel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun MiniPlayer(modifier: Modifier = Modifier) {
@@ -226,7 +242,20 @@ fun FullPlayer(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
     val dismiss = remember { Animatable(0f) }
     val swipe = remember { Animatable(0f) }
     val artMorph = remember { Morph(MaterialShapes.Circle, MaterialShapes.Cookie12Sided) }
-    val playT by animateFloatAsState(if (s.playWhenReady) 1f else 0f, spring(0.45f, 140f), label = "artmorph")
+    val vis = settings.visualizer
+    val halo = vis == Vz.HALO
+    // Halo wants a round cover so the ring of bars sits evenly around it.
+    val playT by animateFloatAsState(if (s.playWhenReady && !halo) 1f else 0f, spring(0.45f, 140f), label = "artmorph")
+    val artFrac by animateFloatAsState(
+        when (vis) { Vz.HALO -> 0.6f; Vz.WAVEFORM -> 0.64f; Vz.STARDUST -> 0.7f; else -> 0.86f },
+        spring(0.6f, 200f), label = "artfrac",
+    )
+    // Cover centre and radius in this screen's coordinates, for the full-screen visualizers.
+    val artGeo = remember { FloatArray(3) }
+    val rootPos = remember { FloatArray(2) }
+    val spin = remember { FloatArray(1) }
+    val pulse = { 1f + analyzer.beat * 0.085f + analyzer.bass * 0.03f }
+    var showTempo by remember { mutableStateOf(false) }
 
     Box(
         modifier
@@ -237,6 +266,7 @@ fun FullPlayer(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
                 scaleX = k; scaleY = k
             }
             .clip(RoundedCornerShape((dismiss.value / 12f).coerceIn(0f, 40f).dp))
+            .onGloballyPositioned { val p = it.positionInRoot(); rootPos[0] = p.x; rootPos[1] = p.y }
             .background(
                 Brush.verticalGradient(
                     listOf(scheme.primaryContainer, scheme.surfaceContainerLow, scheme.surfaceContainerLowest),
@@ -253,9 +283,16 @@ fun FullPlayer(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
             },
     ) {
         BlobBackdrop(
-            listOf(scheme.primary.copy(alpha = 0.25f), scheme.tertiary.copy(alpha = 0.2f), scheme.secondary.copy(alpha = 0.18f)),
+            listOf(scheme.primary.copy(alpha = 0.55f), scheme.tertiary.copy(alpha = 0.45f), scheme.secondary.copy(alpha = 0.5f), scheme.primaryContainer.copy(alpha = 0.7f)),
             Modifier.fillMaxSize(),
             energy = { analyzer.bass },
+            beat = { analyzer.beat },
+            base = scheme.surfaceContainerLowest,
+        )
+        BackdropVisualizer(
+            settings.visualizer, analyzer, scheme.primary, scheme.tertiary,
+            center = { Offset(artGeo[0], artGeo[1]) }, artRadius = { artGeo[2] * pulse() },
+            modifier = Modifier.fillMaxSize(),
         )
         Column(
             Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 24.dp),
@@ -271,6 +308,9 @@ fun FullPlayer(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
                         modifier = Modifier.clickable { onCollapse(); nav.push(Dest.Album(t.albumKey)) },
                     )
                 }
+                if (s.output?.mode == OutputMode.Direct) {
+                    IconButton(onClick = { showTempo = true }) { Icon(Icons.AutoMirrored.Rounded.VolumeUp, "Volume") }
+                }
                 IconButton(onClick = { showQueue = true }) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "Queue") }
             }
 
@@ -280,20 +320,27 @@ fun FullPlayer(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
                 contentAlignment = Alignment.Center,
             ) {
                 val side = minOf(maxWidth, maxHeight)
-                Visualizer(
-                    settings.visualizer, analyzer, scheme.primary, scheme.tertiary,
-                    Modifier.size(side).graphicsLayer { alpha = 0.95f },
-                    hole = 0.66f,
+                CoverVisualizer(
+                    vis, analyzer, scheme.primary, scheme.tertiary,
+                    artRadius = { artGeo[2] * pulse() },
+                    modifier = Modifier.size(side),
                 )
                 Box(
                     Modifier
-                        .size(side * if (settings.visualizer == 0 || settings.visualizer == 3) 0.66f else 0.86f)
+                        .size(side * artFrac)
+                        .onGloballyPositioned {
+                            val b = it.boundsInRoot()
+                            artGeo[0] = b.center.x - rootPos[0]; artGeo[1] = b.center.y - rootPos[1]
+                            artGeo[2] = it.size.width / 2f
+                        }
                         .graphicsLayer {
                             analyzer.frame.longValue
-                            val pulse = 1f + analyzer.beat * 0.045f
-                            scaleX = pulse; scaleY = pulse
+                            val k = pulse()
+                            scaleX = k; scaleY = k
                             translationX = swipe.value
-                            rotationZ = swipe.value / 25f
+                            // Halo: the round cover spins slowly like a record while playing.
+                            if (halo && s.playWhenReady) spin[0] = (spin[0] + analyzer.dt * 14f) % 360f
+                            rotationZ = swipe.value / 25f + if (halo) spin[0] else 0f
                         }
                         .pointerInput(t.id) {
                             detectHorizontalDragGestures(
@@ -347,7 +394,9 @@ fun FullPlayer(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 QualityBadge(t.qualityLabel.uppercase(), t.hiRes)
-                val bp = s.output?.mode == OutputMode.BitPerfect
+                val out = s.output
+                val bp = out?.mode == OutputMode.BitPerfect ||
+                    (out?.mode == OutputMode.Direct && (out.hardwareVolume || s.volume >= 0.999f))
                 AnimatedVisibility(bp, enter = scaleIn(spring(0.4f, 400f)) + fadeIn(), exit = fadeOut()) {
                     QualityBadge("BIT-PERFECT", true)
                 }
@@ -400,23 +449,18 @@ fun FullPlayer(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
                 }) { Icon(if (s.repeat == RepeatMode.One) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat") }
             }
 
-            // Visualizer switcher
+            // Speed · visualizer · transpose (· volume when Encore drives the DAC)
+            val direct = s.output?.mode == OutputMode.Direct
             Row(
-                Modifier
-                    .padding(bottom = 12.dp)
-                    .clip(CircleShape)
-                    .background(scheme.surfaceContainerHigh.copy(alpha = 0.7f))
-                    .bouncyClick {
-                        app.library.updateSettings { it.copy(visualizer = (it.visualizer + 1) % VisualizerNames.size) }
-                    }
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                Modifier.padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Rounded.GraphicEq, null, Modifier.size(18.dp), tint = scheme.primary)
-                Spacer(Modifier.width(8.dp))
-                AnimatedContent(settings.visualizer, label = "visname") { v ->
-                    Text(VisualizerNames[v.coerceIn(0, VisualizerNames.lastIndex)], style = MaterialTheme.typography.labelLarge)
+                PlayerChip(Icons.Rounded.Speed, speedLabel(s.speed), s.speed != 1f) { showTempo = true }
+                PlayerChip(Icons.Rounded.GraphicEq, VisualizerNames[vis.coerceIn(0, VisualizerNames.lastIndex)], false) {
+                    app.library.updateSettings { it.copy(visualizer = (it.visualizer + 1) % VisualizerNames.size) }
                 }
+                PlayerChip(Icons.Rounded.Piano, if (s.transpose == 0) "Transpose" else transposeLabel(s.transpose), s.transpose != 0) { showTempo = true }
             }
         }
 
@@ -438,6 +482,7 @@ fun FullPlayer(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
     }
 
     if (showQueue) QueueSheet { showQueue = false }
+    if (showTempo) TempoSheet { showTempo = false }
     if (showPath) {
         ModalBottomSheet(onDismissRequest = { showPath = false }, containerColor = scheme.surfaceContainer) {
             Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 32.dp)) {
@@ -510,6 +555,96 @@ fun QueueSheet(onDismiss: () -> Unit) {
                     if (!cur) IconButton(onClick = { app.engine.remove(i) }) { Icon(Icons.Rounded.Close, "Remove") }
                 }
             }
+        }
+    }
+}
+
+fun speedLabel(v: Float): String = (if ((v * 100).roundToInt() % 10 == 0) "%.1f×" else "%.2f×").format(v)
+fun transposeLabel(st: Int): String = if (st > 0) "+$st st" else "$st st"
+
+@Composable
+private fun PlayerChip(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val bg by androidx.compose.animation.animateColorAsState(
+        if (active) scheme.primary else scheme.surfaceContainerHigh.copy(alpha = 0.7f), label = "chipbg",
+    )
+    val fg = if (active) scheme.onPrimary else scheme.onSurface
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .background(bg)
+            .bouncyClick(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, Modifier.size(18.dp), tint = if (active) fg else scheme.primary)
+        Spacer(Modifier.width(5.dp))
+        AnimatedContent(label, label = "chiplabel") { l -> Text(l, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1) }
+    }
+}
+
+/** Speed, Transpose and (with Encore's USB driver) volume. */
+@Composable
+fun TempoSheet(onDismiss: () -> Unit) {
+    val app = EncoreApp.instance
+    val s by app.engine.state.collectAsState()
+    val scheme = MaterialTheme.colorScheme
+    val direct = s.output?.mode == OutputMode.Direct
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = scheme.surfaceContainer) {
+        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 32.dp)) {
+            if (direct) {
+                SheetHeader("Volume", "${(s.volume * 100).toInt()}%")
+                Slider(s.volume, { app.engine.setVolume(it) }, valueRange = 0f..1f)
+                Text(
+                    if (s.output?.hardwareVolume == true) "Uses your DAC's own volume control, so every sample still arrives untouched."
+                    else "Your DAC has no volume control, so Encore sets volume digitally. At 100% playback is bit-perfect.",
+                    style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(20.dp))
+            }
+            SheetHeader("Speed", speedLabel(s.speed))
+            Slider(
+                s.speed, { app.engine.setSpeed((it * 20).roundToInt() / 20f) },
+                valueRange = 0.5f..2f, steps = 29,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0.75f, 1f, 1.25f, 1.5f).forEach { v ->
+                    FilterChip(s.speed == v, { app.engine.setSpeed(v) }, { Text(speedLabel(v)) }, shape = CircleShape)
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            SheetHeader("Transpose", if (s.transpose == 0) "Original key" else transposeLabel(s.transpose).replace("st", "semitones"))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FilledTonalIconButton(onClick = { app.engine.setTranspose(s.transpose - 1) }, enabled = s.transpose > -12, modifier = Modifier.size(52.dp)) {
+                    Icon(Icons.Rounded.Remove, "Down a semitone")
+                }
+                Slider(
+                    s.transpose.toFloat(), { app.engine.setTranspose(it.roundToInt()) },
+                    valueRange = -12f..12f, steps = 23, modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                )
+                FilledTonalIconButton(onClick = { app.engine.setTranspose(s.transpose + 1) }, enabled = s.transpose < 12, modifier = Modifier.size(52.dp)) {
+                    Icon(Icons.Rounded.Add, "Up a semitone")
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Speed keeps the pitch; Transpose keeps the tempo. While either is on, audio goes through Android's mixer instead of bit-perfect output.",
+                    style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(12.dp))
+                TextButton(onClick = { app.engine.resetTempo() }, enabled = s.speed != 1f || s.transpose != 0) { Text("Reset") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SheetHeader(title: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.Bottom) {
+        Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+        AnimatedContent(value, label = "sheetval") { v ->
+            Text(v, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         }
     }
 }

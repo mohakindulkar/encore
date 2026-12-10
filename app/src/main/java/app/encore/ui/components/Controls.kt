@@ -1,5 +1,6 @@
 package app.encore.ui.components
 
+import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
@@ -53,9 +54,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageShader
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -74,6 +84,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.random.Random
 
 fun formatTime(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
@@ -256,7 +267,8 @@ fun QualityBadge(text: String, hi: Boolean, modifier: Modifier = Modifier) {
 /** Source → output → device, with signal dots flowing along the line when bit-perfect. */
 @Composable
 fun AudioPathCard(status: OutputStatus?, codec: String, modifier: Modifier = Modifier) {
-    val bp = status?.mode == OutputMode.BitPerfect
+    val direct = status?.mode == OutputMode.Direct
+    val bp = status?.mode == OutputMode.BitPerfect || direct
     val flow by rememberInfiniteTransition(label = "flow").animateFloat(
         0f, 1f, infiniteRepeatable(tween(1300, easing = LinearEasing)), label = "f",
     )
@@ -273,7 +285,7 @@ fun AudioPathCard(status: OutputStatus?, codec: String, modifier: Modifier = Mod
             )
             Spacer(Modifier.width(10.dp))
             Text(
-                if (bp) "BIT-PERFECT" else "SYSTEM MIXER",
+                when { direct -> "BIT-PERFECT · ENCORE USB DRIVER"; bp -> "BIT-PERFECT · ANDROID"; else -> "SYSTEM MIXER" },
                 style = MonoLabel.copy(fontSize = 13.sp), color = accent,
             )
         }
@@ -298,7 +310,8 @@ fun AudioPathCard(status: OutputStatus?, codec: String, modifier: Modifier = Mod
         } else if (bp) {
             Spacer(Modifier.height(8.dp))
             Text(
-                "Samples reach your DAC untouched: no resampling, no mixing, no volume. Set the volume on your DAC.",
+                if (direct) "Encore drives your DAC itself: samples go out over USB untouched, with no Android mixer, resampler or volume in the way. Volume is set on the DAC's own hardware control."
+                else "Samples reach your DAC untouched: no resampling, no mixing, no volume. Set the volume on your DAC.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -313,38 +326,83 @@ private fun PathNode(label: String, value: String) {
     }
 }
 
-/** Slowly drifting, morphing blobs for backgrounds. */
+/**
+ * Slowly drifting, morphing blobs, melted into a mesh gradient by a heavy blur and dusted with film
+ * grain. [energy] swells them with the bass; [beat] flashes them on kicks.
+ */
 @Composable
-fun BlobBackdrop(colors: List<Color>, modifier: Modifier = Modifier, energy: () -> Float = { 0f }) {
+fun BlobBackdrop(
+    colors: List<Color>,
+    modifier: Modifier = Modifier,
+    energy: () -> Float = { 0f },
+    beat: () -> Float = { 0f },
+    base: Color = Color.Transparent,
+) {
     val inf = rememberInfiniteTransition(label = "blobs")
-    val t by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(24000, easing = LinearEasing)), label = "t")
+    val t by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(28000, easing = LinearEasing)), label = "t")
     val morphs = remember {
         listOf(
             Morph(MaterialShapes.Cookie9Sided, MaterialShapes.Clover4Leaf),
             Morph(MaterialShapes.SoftBurst, MaterialShapes.Puffy),
             Morph(MaterialShapes.Flower, MaterialShapes.Cookie6Sided),
+            Morph(MaterialShapes.Pill, MaterialShapes.Sunny),
         )
     }
+    val canBlur = Build.VERSION.SDK_INT >= 31
     Box(modifier) {
-        morphs.forEachIndexed { i, m ->
-            val ph = (t + i / 3f) % 1f
-            val ang = ph * 2 * PI.toFloat()
-            val prog = (sin(ang * 2) + 1) / 2
-            val e = energy()
-            Box(
-                Modifier
-                    .fillMaxSize(0.75f)
-                    .graphicsLayer {
-                        translationX = cos(ang + i) * size.width * 0.35f + size.width * (i - 1) * 0.25f
-                        translationY = sin(ang * 1.3f + i) * size.height * 0.25f
-                        scaleX = 1f + e * 0.15f; scaleY = 1f + e * 0.15f
-                        alpha = 0.55f
-                    }
-                    .clip(MorphShape(m, prog, ph * 360f))
-                    .background(colors[i % colors.size]),
-            )
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(if (canBlur) Modifier.blur(64.dp, BlurredEdgeTreatment.Unbounded) else Modifier),
+        ) {
+            morphs.forEachIndexed { i, m ->
+                val ph = (t + i / morphs.size.toFloat()) % 1f
+                val ang = ph * 2 * PI.toFloat()
+                val prog = (sin(ang * 2) + 1) / 2
+                val col = colors[i % colors.size]
+                Box(
+                    Modifier
+                        .fillMaxSize(0.8f)
+                        .graphicsLayer {
+                            val e = energy(); val b = beat()
+                            translationX = cos(ang + i * 1.7f) * size.width * 0.38f + size.width * ((i % 3) - 1) * 0.22f
+                            translationY = sin(ang * 1.3f + i) * size.height * 0.3f + (if (i == 3) size.height * 0.35f else 0f)
+                            val k = 1f + e * 0.45f + b * 0.12f
+                            scaleX = k; scaleY = k
+                            alpha = (0.75f + b * 0.25f).coerceAtMost(1f)
+                        }
+                        .then(
+                            if (canBlur) Modifier.clip(MorphShape(m, prog, ph * 360f)).background(col)
+                            else Modifier.background(Brush.radialGradient(listOf(col, Color.Transparent))),
+                        ),
+                )
+            }
         }
+        // Wash: keeps the bottom calm and readable.
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(0f to Color.Transparent, 0.55f to base.copy(alpha = base.alpha * 0.35f), 1f to base.copy(alpha = base.alpha * 0.85f)),
+            ),
+        )
+        Grain(Modifier.fillMaxSize())
     }
+}
+
+private val grainBitmap: ImageBitmap by lazy {
+    val sz = 160
+    val px = IntArray(sz * sz) {
+        val v = Random.nextInt(256)
+        val a = 10 + Random.nextInt(34)
+        (a shl 24) or (v shl 16) or (v shl 8) or v
+    }
+    android.graphics.Bitmap.createBitmap(px, sz, sz, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+}
+
+/** Static film grain. */
+@Composable
+fun Grain(modifier: Modifier = Modifier, alpha: Float = 0.55f) {
+    val brush = remember { ShaderBrush(ImageShader(grainBitmap, TileMode.Repeated, TileMode.Repeated)) }
+    Canvas(modifier) { drawRect(brush, alpha = alpha, blendMode = BlendMode.Overlay) }
 }
 
 @Composable

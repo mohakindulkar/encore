@@ -30,7 +30,9 @@ data class Settings(
     val email: String = "",
     val photo: String? = null,
     val folders: List<FolderRef> = emptyList(),
-    val bitPerfect: Boolean = true,
+    /** 0 Encore USB driver, 1 Android bit-perfect, 2 Android mixer. */
+    val driver: Int = 0,
+    val usbVolume: Float = 0.35f,
     val visualizer: Int = 0,
     val gapless: Boolean = true,
     val lastScan: Long = 0,
@@ -153,7 +155,8 @@ class Library(private val ctx: Context) {
             email = prefs.getString("email", "") ?: "",
             photo = prefs.getString("photo", null),
             folders = folders,
-            bitPerfect = prefs.getBoolean("bitPerfect", true),
+            driver = prefs.getInt("driver", if (prefs.getBoolean("bitPerfect", true)) 0 else 2),
+            usbVolume = prefs.getFloat("usbVolume", 0.35f),
             visualizer = prefs.getInt("visualizer", 0),
             gapless = prefs.getBoolean("gapless", true),
             lastScan = prefs.getLong("lastScan", 0),
@@ -169,7 +172,8 @@ class Library(private val ctx: Context) {
             .putBoolean("signedIn", s.signedIn)
             .putString("name", s.name).putString("email", s.email).putString("photo", s.photo)
             .putString("folders", a.toString())
-            .putBoolean("bitPerfect", s.bitPerfect)
+            .putInt("driver", s.driver)
+            .putFloat("usbVolume", s.usbVolume)
             .putInt("visualizer", s.visualizer)
             .putBoolean("gapless", s.gapless)
             .putLong("lastScan", s.lastScan)
@@ -177,7 +181,7 @@ class Library(private val ctx: Context) {
     }
 
     fun signOutLocal() {
-        updateSettings { Settings() }
+        updateSettings { Settings(driver = it.driver, usbVolume = it.usbVolume) }
         setTracks(emptyList())
         File(ctx.filesDir, "art").deleteRecursively()
         _stats.value = Stats()

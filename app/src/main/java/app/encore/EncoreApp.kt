@@ -36,7 +36,9 @@ open class EncoreApp : Application() {
             openSource = storage::open,
             isLocal = storage::isLocal,
             onHeard = { library.recordPlay(it.id) },
-            wantBitPerfect = { library.settings.value.bitPerfect },
+            driver = { library.settings.value.driver },
+            initialVolume = library.settings.value.usbVolume,
+            saveVolume = { v -> library.updateSettings { it.copy(usbVolume = v) } },
         )
         scope.launch {
             library.loaded.first { it }

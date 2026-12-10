@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -53,6 +54,18 @@ class MainActivity : ComponentActivity() {
                 onSignOut = ::signOut,
             )
         }
+    }
+
+    /** While Encore's USB driver holds the DAC, the volume keys drive Encore's volume. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val engine = (application as EncoreApp).engine
+        if (engine.directActive && (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                engine.adjustVolume(if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) 0.04f else -0.04f)
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onStart() {

@@ -124,7 +124,7 @@ class Screenshots {
             PlayerState(
                 queue = tracks.filter { it.album == tracks[index * 7].album },
                 index = 2, playWhenReady = true,
-                output = OutputStatus(OutputMode.BitPerfect, PcmFormat(96000, 2, 24), "24-bit / 96 kHz", "USB DAC · FiiO KA17", true, null),
+                output = OutputStatus(OutputMode.Direct, PcmFormat(96000, 2, 24), "24-bit in 32 / 96 kHz", "USB DAC · Audiocular D07", true, null, hardwareVolume = true),
                 downloaded = 1f,
             ),
         )
@@ -150,17 +150,40 @@ class Screenshots {
         rule.onNodeWithText("Glass Gardens").performClick(); shot("05_album", 2500)
     }
 
-    @Test fun nowPlaying() {
-        playing(); content(); rule.mainClock.advanceTimeBy(500)
-        rule.onNodeWithText(tracks.filter { it.album == tracks[21].album }[2].title).performClick()
-        shot("06_now_playing", 3000)
+    /** Quiet bed, then a kick drum: lets the beat detector fire just before the shot. */
+    private fun kick() {
+        val n = 4096
+        val d = IntArray(n * 2)
+        for (i in 0 until n) {
+            val t = i / 48000.0
+            val env = if (i < n / 2) 0.05 else kotlin.math.exp(-(i - n / 2) / 2400.0)
+            val v = env * (0.9 * sin(2 * PI * 55 * t) + 0.3 * sin(2 * PI * 110 * t)) + 0.1 * sin(2 * PI * 880 * t) + 0.05 * sin(2 * PI * 5000 * t)
+            d[i * 2] = (v * 8_000_000).toInt(); d[i * 2 + 1] = d[i * 2]
+        }
+        Vis.push(d, n, 2, 24)
     }
 
-    @Test fun nowPlayingSpectrum() {
-        playing(); app.library.updateSettings { it.copy(visualizer = 1) }
+    private fun nowPlayingWith(vis: Int, name: String) {
+        playing(); app.library.updateSettings { it.copy(visualizer = vis) }
         content(); rule.mainClock.advanceTimeBy(500)
         rule.onNodeWithText(tracks.filter { it.album == tracks[21].album }[2].title).performClick()
-        shot("07_now_playing_spectrum", 3000)
+        rule.mainClock.advanceTimeBy(2500)
+        kick()
+        shot(name, 90)
+    }
+
+    @Test fun nowPlaying() = nowPlayingWith(0, "06_now_playing_halo")
+    @Test fun nowPlayingSpectrum() = nowPlayingWith(1, "07_now_playing_spectrum")
+    @Test fun nowPlayingWaveform() = nowPlayingWith(2, "07b_now_playing_waveform")
+    @Test fun nowPlayingStardust() = nowPlayingWith(3, "07c_now_playing_stardust")
+
+    @Test fun tempoSheet() {
+        playing(); content(); rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText(tracks.filter { it.album == tracks[21].album }[2].title).performClick()
+        rule.mainClock.advanceTimeBy(2000)
+        rule.onNodeWithText("Transpose").performClick()
+        rule.mainClock.advanceTimeBy(1500)
+        rule.onNodeWithText("Original key").assertExists()
     }
 
     @Test fun settings() {

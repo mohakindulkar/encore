@@ -20,6 +20,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlin.math.pow
 
 enum class RepeatMode { Off, All, One }
 
@@ -34,6 +35,11 @@ data class PlayerState(
     val output: OutputStatus? = null,
     val error: String? = null,
     val downloaded: Float = 0f,
+    val speed: Float = 1f,
+    /** Semitones, -12..12. */
+    val transpose: Int = 0,
+    /** Encore's own volume, used while its USB driver drives the DAC. */
+    val volume: Float = 0.35f,
 ) {
     val current: Track? get() = queue.getOrNull(index)
 }
@@ -48,7 +54,9 @@ class Engine(
     private val openSource: (Track) -> ByteSource,
     private val isLocal: (Track) -> Boolean,
     private val onHeard: (Track) -> Unit,
-    private val wantBitPerfect: () -> Boolean,
+    private val driver: () -> Int,
+    initialVolume: Float,
+    private val saveVolume: (Float) -> Unit,
 ) {
     private val _state = MutableStateFlow(PlayerState())
     val state: StateFlow<PlayerState> = _state
@@ -71,6 +79,8 @@ class Engine(
         data class Remove(val index: Int) : Cmd
         data class Move(val from: Int, val to: Int) : Cmd
         data object Reconfigure : Cmd
+        data class Tempo(val speed: Float, val semis: Int) : Cmd
+        data object ReleaseOutput : Cmd
         data object Stop : Cmd
     }
 
@@ -82,6 +92,11 @@ class Engine(
     @Volatile private var shuffle = false
     @Volatile private var repeat = RepeatMode.Off
     @Volatile private var playWhenReady = false
+    @Volatile private var speed = 1f
+    @Volatile private var semis = 0
+    @Volatile private var volume = initialVolume.coerceIn(0f, 1f)
+
+    private fun prefs() = OutputPrefs(driver(), speed, 2f.pow(semis / 12f), volume)
 
     @Volatile private var decIndex = -1
     @Volatile private var decoder: Decoder? = null
@@ -137,14 +152,22 @@ class Engine(
         ctx.registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
         am.registerAudioDeviceCallback(object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
+                if (ownUsbChange()) return
                 if (added.any { it.isUsb() }) send(Cmd.Reconfigure)
             }
             override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+                // Taking over the DAC makes Android see it disappear: that's us, not an unplug.
+                if (ownUsbChange()) return
                 if (removed.any { it.isUsb() }) { pause(); send(Cmd.Reconfigure) }
             }
         }, main)
+        output.usb.onGranted = { send(Cmd.Reconfigure) }
+        output.usb.onDetached = { pause(); send(Cmd.Reconfigure) }
         tick()
     }
+
+    private fun ownUsbChange() = output.mode == OutputMode.Direct || output.usb.dac != null ||
+        System.currentTimeMillis() < output.usb.busyUntil
 
     private fun AudioDeviceInfo.isUsb() = type == AudioDeviceInfo.TYPE_USB_HEADSET || type == AudioDeviceInfo.TYPE_USB_DEVICE
 
@@ -166,11 +189,32 @@ class Engine(
     fun remove(index: Int) = send(Cmd.Remove(index))
     fun move(from: Int, to: Int) = send(Cmd.Move(from, to))
     fun reconfigure() = send(Cmd.Reconfigure)
+    fun setSpeed(s: Float) = send(Cmd.Tempo(s.coerceIn(0.5f, 2f), semis))
+    fun setTranspose(st: Int) = send(Cmd.Tempo(speed, st.coerceIn(-12, 12)))
+    fun resetTempo() = send(Cmd.Tempo(1f, 0))
+
+    /** Encore's own volume (USB driver only). Applies immediately. */
+    fun setVolume(v: Float) {
+        volume = v.coerceIn(0f, 1f)
+        output.setVolume(volume)
+        saveVolume(volume)
+        _state.update { it.copy(volume = volume) }
+    }
+    fun adjustVolume(delta: Float) = setVolume(volume + delta)
+    val directActive get() = output.mode == OutputMode.Direct
+
+    /** Grant flow from Settings: asks for USB permission again. */
+    fun requestUsbAccess() {
+        output.usb.findDevice()?.let { if (output.usb.hasPermission(it)) send(Cmd.Reconfigure) else output.usb.requestPermission(it, force = true) }
+    }
+    fun usbDeviceName(): String? = output.usb.deviceName()
     fun stop() = send(Cmd.Stop)
+    /** Gives a USB DAC back to Android (e.g. when the app goes away); playback resumes where it was. */
+    fun releaseOutput() = send(Cmd.ReleaseOutput)
 
     private fun send(c: Cmd) {
         cmds.add(c)
-        if (c != Cmd.Play && c !is Cmd.Insert && c !is Cmd.Repeat) source?.abort()
+        if (c != Cmd.Play && c !is Cmd.Insert && c !is Cmd.Repeat && c !is Cmd.Tempo) source?.abort()
     }
 
     /** Position in the track being heard. */
@@ -223,7 +267,12 @@ class Engine(
     private fun fail(e: Throwable) {
         val pos = positionMs()
         closeDecoder()
-        if (e is IOException) {
+        if (e is OutputLostException) {
+            startTarget = pos
+            lastError = "Your USB DAC stopped responding. Playback paused. Replug it and press play."
+            playWhenReady = false
+            runCatching { output.release() }
+        } else if (e is IOException) {
             startTarget = pos
             // Most likely the network: pause here and let the user retry.
             lastError = "Can't reach Google Drive right now. Check your connection."
@@ -260,7 +309,7 @@ class Engine(
             return
         }
         if (!output.isOpen) {
-            output.configure(d.format, wantBitPerfect(), d.lossless)
+            output.configure(d.format, prefs(), d.lossless)
             synchronized(lock) { segStart = 0; segRate = d.format.sampleRate }
             publish()
         }
@@ -355,7 +404,7 @@ class Engine(
         openDecoder(ms)
         val d = decoder!!
         if (output.format != d.format || !output.isOpen) {
-            output.configure(d.format, wantBitPerfect(), d.lossless)
+            output.configure(d.format, prefs(), d.lossless)
         }
         synchronized(lock) { segFrame = decodedUpTo; segRate = d.format.sampleRate }
         startTarget = 0
@@ -484,11 +533,36 @@ class Engine(
                     if (playWhenReady) output.play()
                 }
             }
+            is Cmd.Tempo -> {
+                val wasTempo = speed != 1f || semis != 0
+                speed = c.speed; semis = c.semis
+                val nowTempo = speed != 1f || semis != 0
+                if (output.isOpen) {
+                    val p = prefs()
+                    val live = output.setTempo(p.speed, p.pitch)
+                    // Leaving Speed/Transpose: go back to the bit-perfect path if there is one.
+                    val regain = wasTempo && !nowTempo && driver() != Driver.MIXER
+                    if (!live || regain) {
+                        val pos = positionMs()
+                        output.close()
+                        if (queue.isNotEmpty()) startAt(heardIndex, pos)
+                        if (playWhenReady) output.play()
+                    }
+                }
+            }
+            Cmd.ReleaseOutput -> {
+                if (output.isOpen || output.usb.dac != null) {
+                    val pos = positionMs()
+                    closeDecoder()
+                    output.release()
+                    startTarget = pos
+                }
+            }
             Cmd.Stop -> {
                 playWhenReady = false
                 closeDecoder()
                 dropPrefetch()
-                output.close()
+                output.release()
                 queue = emptyList(); original = emptyList()
                 synchronized(lock) { heardIndex = 0 }
             }
@@ -538,6 +612,11 @@ class Engine(
                 onHeard(cur)
             }
         }
+        if (output.directFailed() && playWhenReady) {
+            lastError = "Your USB DAC stopped responding. Playback paused. Replug it and press play."
+            pause()
+            send(Cmd.ReleaseOutput)
+        }
         if (finished && playWhenReady && output.head() >= output.written) {
             playWhenReady = false
             output.pause()
@@ -575,6 +654,9 @@ class Engine(
             output = output.status,
             error = lastError,
             downloaded = if (decIndex == heardIndex) src?.downloaded ?: 1f else 1f,
+            speed = speed,
+            transpose = semis,
+            volume = volume,
         )
         if (n != _state.value) _state.value = n
     }

@@ -25,11 +25,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,10 +45,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.encore.EncoreApp
+import app.encore.audio.OutputMode
 import app.encore.library.ScanPhase
 import app.encore.ui.Dest
 import app.encore.ui.LocalNav
@@ -131,24 +136,43 @@ fun SettingsScreen(onSignOut: suspend () -> Unit) {
             item { Label("Sound") }
             item {
                 Card {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Bit-perfect USB output", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "With a USB DAC on Android 14+, samples go to the DAC untouched at the file's own sample rate. Other sounds are muted while it plays, and volume is set on the DAC.",
-                                style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
-                            )
+                    Text("Output driver", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(10.dp))
+                    val opts = listOf(
+                        Triple("Encore USB driver", "Recommended", "Encore talks to your DAC directly over USB, like UAPP and HiBy Music. Bit-perfect on any Android phone, at every sample rate your DAC takes. While Encore holds the DAC, other apps' sounds don't go through it."),
+                        Triple("Android bit-perfect", null, "Android's own bit-perfect mode. Needs Android 14+ and a phone maker that enabled it."),
+                        Triple("Android mixer", null, "Plain Android audio, resampled and mixed with other sounds."),
+                    )
+                    opts.forEachIndexed { i, (title, tag, desc) ->
+                        DriverOption(title, tag, desc, settings.driver == i) {
+                            if (settings.driver != i) {
+                                app.library.updateSettings { it.copy(driver = i) }
+                                app.engine.reconfigure()
+                            }
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Switch(
-                            checked = settings.bitPerfect,
-                            onCheckedChange = { on -> app.library.updateSettings { it.copy(bitPerfect = on) }; app.engine.reconfigure() },
-                            thumbContent = if (settings.bitPerfect) { { Icon(Icons.Rounded.Check, null, Modifier.size(16.dp)) } } else null,
-                        )
+                    }
+                    if (settings.driver == 0) {
+                        val dac = remember(player.output, tick) { app.engine.usbDeviceName() }
+                        if (dac != null && player.output?.mode != OutputMode.Direct) {
+                            Spacer(Modifier.height(8.dp))
+                            ActionChip("Let Encore use $dac", Icons.Rounded.Usb) { app.engine.requestUsbAccess() }
+                        }
                     }
                     Spacer(Modifier.height(16.dp))
                     if (player.output != null) AudioPathCard(player.output, player.current?.codec ?: "")
                     else Text("Play something to see the signal path.", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    if (player.output?.mode == OutputMode.Direct) {
+                        Spacer(Modifier.height(16.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Volume", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                            Text("${(player.volume * 100).toInt()}%", style = MaterialTheme.typography.titleMedium, color = scheme.primary)
+                        }
+                        Slider(player.volume, { app.engine.setVolume(it) })
+                        Text(
+                            "Your phone's volume buttons control this while Encore drives the DAC.",
+                            style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 
@@ -183,7 +207,7 @@ fun SettingsScreen(onSignOut: suspend () -> Unit) {
             item { Label("About") }
             item {
                 Card {
-                    Text("Encore 1.0", style = MaterialTheme.typography.titleMedium)
+                    Text("Encore 1.1", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "FLAC is decoded by Encore's own decoder (integer samples, exactly as stored). Other formats use Android's decoders.",
                         style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
@@ -209,6 +233,42 @@ fun SettingsScreen(onSignOut: suspend () -> Unit) {
             confirmButton = { TextButton(onClick = { confirmOut = false; scope.launch { onSignOut() } }) { Text("Sign out") } },
             dismissButton = { TextButton(onClick = { confirmOut = false }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun DriverOption(title: String, tag: String?, desc: String, selected: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val bg by androidx.compose.animation.animateColorAsState(if (selected) scheme.secondaryContainer else Color.Transparent, label = "drv")
+    val corner by androidx.compose.animation.core.animateDpAsState(if (selected) 24.dp else 16.dp, label = "drvc")
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(corner)).background(bg)
+            .bouncyClick(pressedScale = 0.97f, onClick = onClick).padding(14.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        val spin by androidx.compose.animation.core.animateFloatAsState(if (selected) 1f else 0f, androidx.compose.animation.core.spring(0.45f, 300f), label = "drvs")
+        Box(Modifier.padding(top = 2.dp).size(22.dp), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.fillMaxSize().graphicsLayer { rotationZ = spin * 90f; scaleX = 0.8f + spin * 0.2f; scaleY = 0.8f + spin * 0.2f }
+                    .clip(PolygonShape(if (selected) MaterialShapes.Cookie9Sided else MaterialShapes.Circle))
+                    .background(if (selected) scheme.primary else scheme.outlineVariant),
+            )
+            if (selected) Icon(Icons.Rounded.Check, null, Modifier.size(14.dp), tint = scheme.onPrimary)
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                if (tag != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        tag.uppercase(), style = MaterialTheme.typography.labelSmall, color = scheme.onTertiary,
+                        modifier = Modifier.clip(CircleShape).background(scheme.tertiary).padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            Text(desc, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        }
     }
 }
 

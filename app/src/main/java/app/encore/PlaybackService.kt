@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Looper
 import androidx.media3.common.C
+import androidx.media3.common.DeviceInfo
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -46,6 +47,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        // Hand a USB DAC Encore was driving back to Android, so other apps can use it again.
+        EncoreApp.instance.engine.releaseOutput()
         scope.cancel()
         session?.run { player.release(); release() }
         session = null
@@ -67,8 +70,16 @@ class EnginePlayer(private val engine: Engine) : SimpleBasePlayer(Looper.getMain
         Player.COMMAND_SET_SHUFFLE_MODE, Player.COMMAND_SET_REPEAT_MODE,
     ).build()
 
+    // While Encore's USB driver holds the DAC, the session presents a "remote" volume so the
+    // hardware volume keys (screen off or other apps open) drive Encore's volume.
+    private val volCommands = Player.Commands.Builder().addAll(commands)
+        .addAll(Player.COMMAND_GET_DEVICE_VOLUME, Player.COMMAND_SET_DEVICE_VOLUME_WITH_FLAGS, Player.COMMAND_ADJUST_DEVICE_VOLUME_WITH_FLAGS)
+        .build()
+    private val remote = DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE).setMinVolume(0).setMaxVolume(VOL_STEPS).build()
+
     override fun getState(): State {
         val s = engine.state.value
+        val direct = engine.directActive
         val items = s.queue.mapIndexed { i, t ->
             val meta = MediaMetadata.Builder()
                 .setTitle(t.title).setArtist(t.artist).setAlbumTitle(t.album).setAlbumArtist(t.albumArtist)
@@ -82,11 +93,12 @@ class EnginePlayer(private val engine: Engine) : SimpleBasePlayer(Looper.getMain
                 .build()
         }
         val b = State.Builder()
-            .setAvailableCommands(commands)
+            .setAvailableCommands(if (direct) volCommands else commands)
             .setPlaylist(items)
             .setPlayWhenReady(s.playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
             .setShuffleModeEnabled(s.shuffle)
             .setRepeatMode(when (s.repeat) { RepeatMode.Off -> Player.REPEAT_MODE_OFF; RepeatMode.All -> Player.REPEAT_MODE_ALL; RepeatMode.One -> Player.REPEAT_MODE_ONE })
+        if (direct) b.setDeviceInfo(remote).setDeviceVolume((s.volume * VOL_STEPS).toInt().coerceIn(0, VOL_STEPS))
         if (items.isEmpty()) {
             b.setPlaybackState(Player.STATE_IDLE)
         } else {
@@ -131,5 +143,19 @@ class EnginePlayer(private val engine: Engine) : SimpleBasePlayer(Looper.getMain
         return done()
     }
 
+    override fun handleSetDeviceVolume(deviceVolume: Int, flags: Int): ListenableFuture<*> {
+        engine.setVolume(deviceVolume / VOL_STEPS.toFloat()); return done()
+    }
+
+    override fun handleIncreaseDeviceVolume(flags: Int): ListenableFuture<*> {
+        engine.adjustVolume(1f / VOL_STEPS); return done()
+    }
+
+    override fun handleDecreaseDeviceVolume(flags: Int): ListenableFuture<*> {
+        engine.adjustVolume(-1f / VOL_STEPS); return done()
+    }
+
     override fun handleRelease(): ListenableFuture<*> = done()
+
+    companion object { const val VOL_STEPS = 25 }
 }

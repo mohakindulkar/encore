@@ -7,11 +7,24 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioMixerAttributes
 import android.media.AudioTrack
+import android.media.PlaybackParams
 import android.os.Build
+import java.io.IOException
+import java.util.concurrent.Executors
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-enum class OutputMode { BitPerfect, Mixer }
+enum class OutputMode { Direct, BitPerfect, Mixer }
+
+/** Settings › Output: 0 = Encore's USB driver, 1 = Android's bit-perfect mode, 2 = Android's mixer. */
+object Driver { const val ENCORE = 0; const val ANDROID_BP = 1; const val MIXER = 2 }
+
+data class OutputPrefs(val driver: Int, val speed: Float = 1f, val pitch: Float = 1f, val volume: Float = 0.35f) {
+    val tempo get() = speed != 1f || pitch != 1f
+}
+
+/** The USB DAC went away or stopped answering while Encore was driving it. */
+class OutputLostException(msg: String) : IOException(msg)
 
 data class OutputStatus(
     val mode: OutputMode,
@@ -22,6 +35,8 @@ data class OutputStatus(
     val usb: Boolean,
     /** Why it is not bit-perfect (or null). */
     val note: String?,
+    /** Direct mode: the DAC's own volume control is used (else digital volume in Encore). */
+    val hardwareVolume: Boolean = false,
 )
 
 /**
@@ -31,6 +46,15 @@ data class OutputStatus(
  */
 class AudioOutput(private val ctx: Context) {
     private val am = ctx.getSystemService(AudioManager::class.java)
+    val usb = UsbDirect(ctx)
+    private val usbIo = Executors.newSingleThreadExecutor { r -> Thread(r, "encore-usb-ctl").apply { isDaemon = true } }
+
+    // Direct (Encore USB driver) state.
+    @Volatile private var direct: UsbDac? = null
+    @Volatile private var directOpen: UsbDac.Open? = null
+    @Volatile private var softGain = 1f
+    @Volatile var volume = 0.35f; private set
+    val mode get() = status?.mode
     val attrs: AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -65,7 +89,7 @@ class AudioOutput(private val ctx: Context) {
     private var floats = FloatArray(0)
     private var bytes: ByteBuffer = ByteBuffer.allocateDirect(0)
 
-    val isOpen get() = track != null
+    val isOpen get() = track != null || directOpen != null
 
     fun usbDevice(): AudioDeviceInfo? = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
         it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_DEVICE
@@ -125,20 +149,43 @@ class AudioOutput(private val ctx: Context) {
         return null to "DAC can't take ${f.bitDepth}-bit bit-perfect at this rate"
     }
 
-    /** (Re)creates the AudioTrack for [f]. */
-    @Synchronized
-    fun configure(f: PcmFormat, wantBitPerfect: Boolean, lossless: Boolean) {
+    /**
+     * (Re)creates the output for [f]. Not synchronized as a whole: taking over or giving back a USB
+     * DAC can take a moment, and the UI keeps asking [head] meanwhile.
+     */
+    fun configure(f: PcmFormat, prefs: OutputPrefs, lossless: Boolean) {
         close()
+        volume = prefs.volume
+        var directNote: String? = null
+        if (prefs.driver == Driver.ENCORE && !prefs.tempo) {
+            val (dac, why) = usb.acquire()
+            if (dac != null) {
+                val (alt, why2) = dac.choose(f)
+                if (alt != null) {
+                    val ok = runCatching { configureDirect(f, dac, alt, lossless) }
+                    if (ok.isSuccess) return
+                    directNote = "USB driver couldn't start: " + (ok.exceptionOrNull()?.message ?: "unknown error")
+                } else directNote = why2
+            } else directNote = why
+        }
+        if (usb.dac != null) {
+            usb.release()
+            waitForAndroidUsb()
+        }
+        val wantBitPerfect = prefs.driver != Driver.MIXER && !prefs.tempo
         val usb = usbDevice()
-        var note: String? = null
+        var note: String? = directNote
         var mode = OutputMode.Mixer
         down = 1
         encoding = if (f.bitDepth <= 16) AudioFormat.ENCODING_PCM_16BIT else AudioFormat.ENCODING_PCM_FLOAT
+        if (prefs.tempo) note = "Speed or Transpose is on, so audio goes through Android's mixer"
         if (usb != null) {
-            if (!wantBitPerfect) note = "Bit-perfect is turned off in Settings"
+            if (prefs.tempo) Unit
+            else if (!wantBitPerfect) note = "Bit-perfect is turned off in Settings"
             else {
                 val (mix, why) = findBitPerfect(usb, f)
                 note = why
+                if (directNote != null && mix == null) note = directNote
                 if (mix != null && Build.VERSION.SDK_INT >= 34) {
                     val m = mix as AudioMixerAttributes
                     if (am.setPreferredMixerAttributes(attrs, usb, m)) {
@@ -151,7 +198,7 @@ class AudioOutput(private val ctx: Context) {
             if (mode != OutputMode.BitPerfect && Build.VERSION.SDK_INT >= 34) {
                 runCatching { am.clearPreferredMixerAttributes(attrs, usb) }
             }
-        } else note = "Connect a USB DAC for bit-perfect output"
+        } else if (note == null) note = "Connect a USB DAC for bit-perfect output"
         if (!lossless && mode == OutputMode.BitPerfect) note = "Lossy file: output is exact, but the file itself isn't lossless"
 
         var rate = f.sampleRate
@@ -173,6 +220,10 @@ class AudioOutput(private val ctx: Context) {
             }
         }
         if (mode == OutputMode.BitPerfect) usb?.let { t.preferredDevice = it }
+        if (prefs.tempo) {
+            runCatching { t.playbackParams = PlaybackParams().setSpeed(prefs.speed).setPitch(prefs.pitch) }
+                .onFailure { note = "This phone couldn't change speed or pitch" }
+        }
         track = t
         format = f
         clearPending()
@@ -195,6 +246,64 @@ class AudioOutput(private val ctx: Context) {
         Vis.reset(rate)
     }
 
+    private fun configureDirect(f: PcmFormat, dac: UsbDac, alt: UacAlt, lossless: Boolean) {
+        val o = dac.start(f, alt)
+        direct = dac
+        directOpen = o
+        format = f
+        down = 1
+        clearPending()
+        writtenUnits = 0; lastRaw = 0; wraps = 0
+        unitsPerFrame = o.frameBytes
+        paused = true
+        val hw = dac.hasHardwareVolume
+        applyVolume(volume)
+        val rate = f.sampleRate
+        val streamRate = if (rate % 1000 == 0) "${rate / 1000}" else "%.1f".format(rate / 1000f)
+        val slot = if (alt.subslot * 8 == alt.bits) "${alt.bits}-bit" else "${alt.bits}-bit in ${alt.subslot * 8}"
+        status = OutputStatus(
+            mode = OutputMode.Direct,
+            source = f,
+            stream = "$slot / $streamRate kHz",
+            device = "USB DAC · " + dac.name,
+            usb = true,
+            note = when {
+                !lossless -> "Lossy file: output is exact, but the file itself isn't lossless"
+                !hw -> "This DAC has no volume control, so Encore sets volume digitally. At 100% it's bit-perfect."
+                else -> null
+            },
+            hardwareVolume = hw,
+        )
+        Vis.reset(rate)
+    }
+
+    /** After giving the DAC back to Android, wait until Android lists it again so audio doesn't hit the speaker. */
+    private fun waitForAndroidUsb() {
+        val end = System.currentTimeMillis() + 2500
+        while (usbDevice() == null && System.currentTimeMillis() < end) Thread.sleep(50)
+    }
+
+    /** Volume for direct mode (0..1). Hardware volume if the DAC has it, else digital. */
+    fun setVolume(v: Float) {
+        volume = v.coerceIn(0f, 1f)
+        applyVolume(volume)
+    }
+
+    private fun applyVolume(v: Float) {
+        val d = direct ?: return
+        if (d.hasHardwareVolume) {
+            softGain = 1f
+            usbIo.execute { runCatching { d.setVolume(v) } }
+        } else softGain = volumeGain(v)
+    }
+
+    /** Changes speed/pitch live. Returns false when the current output can't (direct or bit-perfect). */
+    fun setTempo(speed: Float, pitch: Float): Boolean {
+        val t = track ?: return false
+        if (status?.mode != OutputMode.Mixer) return false
+        return runCatching { t.playbackParams = PlaybackParams().setSpeed(speed).setPitch(pitch) }.isSuccess
+    }
+
     private fun build(rate: Int, ch: Int, enc: Int): AudioTrack {
         val fmt = AudioFormat.Builder().setSampleRate(rate).setEncoding(enc).setChannelMask(mask(ch)).build()
         val frameBytes = ch * bytesPer(enc)
@@ -210,11 +319,21 @@ class AudioOutput(private val ctx: Context) {
             }
     }
 
-    fun play() { track?.let { if (paused) { it.play(); paused = false } } }
-    fun pause() { track?.let { it.pause(); paused = true } }
+    @Synchronized
+    fun play() {
+        directOpen?.let { if (paused) { direct?.streamHandle?.let { h -> UsbNative.pause(h, false) }; paused = false }; return }
+        track?.let { if (paused) { it.play(); paused = false } }
+    }
+    @Synchronized
+    fun pause() {
+        directOpen?.let { direct?.streamHandle?.let { h -> UsbNative.pause(h, true) }; paused = true; return }
+        track?.let { it.pause(); paused = true }
+    }
 
     @Synchronized
     fun flush() {
+        if (directOpen != null) direct?.streamHandle?.let { UsbNative.pause(it, true); UsbNative.flush(it) }
+        if (directOpen != null) paused = true
         track?.let {
             it.pause(); it.flush()
             paused = true
@@ -226,6 +345,10 @@ class AudioOutput(private val ctx: Context) {
     /** Frames the listener has actually heard since configure/flush. */
     @Synchronized
     fun head(): Long {
+        if (directOpen != null) {
+            val h = direct?.streamHandle ?: return 0
+            return minOf(UsbNative.played(h), written)
+        }
         val t = track ?: return 0
         val raw = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
         if (raw < lastRaw && lastRaw - raw > 0x80000000L) wraps++
@@ -243,6 +366,31 @@ class AudioOutput(private val ctx: Context) {
         val d = c.data
         val depth = f.bitDepth
         Vis.push(d, c.frames, ch, depth)
+        directOpen?.let { o ->
+            val slot = o.alt.subslot
+            val outCh = o.channels
+            val buf = buffer(c.frames * outCh * slot)
+            val sh = slot * 8 - depth
+            val g = softGain
+            val gq = (g.toDouble() * (1L shl 30)).toLong()
+            var p = 0
+            val arr = bytes
+            for (fr in 0 until c.frames) {
+                val b = fr * ch
+                for (k in 0 until outCh) {
+                    var s = d[b + if (k < ch) k else ch - 1]
+                    if (g < 1f) s = ((s.toLong() * gq) shr 30).toInt()
+                    val v = s shl sh
+                    arr.put(p, v.toByte())
+                    if (slot > 1) arr.put(p + 1, (v shr 8).toByte())
+                    if (slot > 2) arr.put(p + 2, (v shr 16).toByte())
+                    if (slot > 3) arr.put(p + 3, (v shr 24).toByte())
+                    p += slot
+                }
+            }
+            setPending(4, p)
+            return
+        }
         when (encoding) {
             AudioFormat.ENCODING_PCM_16BIT -> {
                 if (shorts.size < n) shorts = ShortArray(n)
@@ -296,6 +444,7 @@ class AudioOutput(private val ctx: Context) {
      * few ms, and gives up (returning false, data kept) as soon as [yieldNow] says so.
      */
     fun pump(yieldNow: () -> Boolean): Boolean {
+        if (directOpen != null) return pumpDirect(yieldNow)
         val t = track ?: run { clearPending(); return true }
         while (pendingOff < pendingLen) {
             val left = pendingLen - pendingOff
@@ -320,6 +469,34 @@ class AudioOutput(private val ctx: Context) {
         return true
     }
 
+    private fun pumpDirect(yieldNow: () -> Boolean): Boolean {
+        val h = direct?.streamHandle ?: run { clearPending(); return true }
+        while (pendingOff < pendingLen) {
+            val k = UsbNative.write(h, bytes, pendingOff, pendingLen - pendingOff)
+            if (k < 0) {
+                val err = UsbNative.error(h)
+                clearPending()
+                throw OutputLostException("USB DAC stopped responding" + if (err != 0) " ($err)" else "")
+            }
+            if (k == 0) {
+                if (yieldNow()) return false
+                Thread.sleep(4)
+            } else {
+                pendingOff += k
+                writtenUnits += k
+            }
+        }
+        clearPending()
+        return true
+    }
+
+    /** True if the direct stream died (e.g. the DAC was unplugged). */
+    @Synchronized
+    fun directFailed(): Boolean {
+        val h = direct?.streamHandle ?: return false
+        return directOpen != null && UsbNative.error(h) != 0
+    }
+
     private fun buffer(size: Int): ByteBuffer {
         if (bytes.capacity() < size) bytes = ByteBuffer.allocateDirect(size).order(ByteOrder.LITTLE_ENDIAN)
         bytes.clear()
@@ -328,12 +505,23 @@ class AudioOutput(private val ctx: Context) {
 
     @Synchronized
     fun close() {
+        if (directOpen != null) {
+            runCatching { direct?.stopStream() }
+            directOpen = null
+            direct = null
+        }
         track?.let { runCatching { it.pause(); it.flush() }; it.release() }
         track = null
         clearPending()
         format = null
         if (Build.VERSION.SDK_INT >= 34) bpDevice?.let { dev -> runCatching { am.clearPreferredMixerAttributes(attrs, dev) } }
         bpDevice = null
+    }
+
+    /** Closes everything and hands a USB DAC back to Android. Engine thread only. */
+    fun release() {
+        close()
+        usb.release()
     }
 }
 
