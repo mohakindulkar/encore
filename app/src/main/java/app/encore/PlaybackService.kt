@@ -42,7 +42,7 @@ class PlaybackService : MediaSessionService() {
         scope.launch {
             engine.state
                 .map { s -> SessionView(s.queue, s.index, s.playWhenReady, s.buffering, s.ended, s.shuffle, s.repeat,
-                    if (engine.directActive && EncoreApp.instance.library.settings.value.volumeKeys) (s.volume * EnginePlayer.VOL_STEPS).roundToInt() else -1) }
+                    -1) }
                 .distinctUntilChanged()
                 .conflate()
                 .collect { player.refresh(); delay(120) }
@@ -97,7 +97,7 @@ class EnginePlayer(private val engine: Engine) : SimpleBasePlayer(Looper.getMain
 
     override fun getState(): State {
         val s = engine.state.value
-        val direct = engine.directActive && EncoreApp.instance.library.settings.value.volumeKeys
+        val direct = false // no remote volume for now: the volume keys stay with Android
         if (itemsFor !== s.queue) { itemsFor = s.queue; items = s.queue.mapIndexed { i, t ->
             val meta = MediaMetadata.Builder()
                 .setTitle(t.title).setArtist(t.artist).setAlbumTitle(t.album).setAlbumArtist(t.albumArtist)

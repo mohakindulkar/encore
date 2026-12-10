@@ -43,7 +43,7 @@ open class EncoreApp : Application() {
             isLocal = storage::isLocal,
             onHeard = { library.recordPlay(it.id) },
             driver = { library.settings.value.driver },
-            normalize = { library.settings.value.normalize },
+            normalize = { false }, // normalizer removed: it reacted too late
             initialVolume = library.settings.value.usbVolume,
             saveVolume = { v -> library.updateSettings { it.copy(usbVolume = v) } },
         )

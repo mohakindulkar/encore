@@ -205,12 +205,6 @@ class Screenshots {
         shot("09_equalizer", 2000)
     }
 
-    @Test fun volumePanel() {
-        playing(); content(); rule.mainClock.advanceTimeBy(800)
-        app.engine.showVolume()
-        shot("10_volume", 700)
-    }
-
     @Test fun welcome() {
         app.library.updateSettings { it.copy(signedIn = false) }
         content(); shot("00_welcome", 2500)

@@ -42,6 +42,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Piano
 import androidx.compose.material.icons.rounded.Remove
@@ -454,8 +456,11 @@ fun FullPlayer(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
                 }) { Icon(if (s.repeat == RepeatMode.One) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat") }
             }
 
-            // Speed · visualizer · transpose (· volume when Encore drives the DAC)
+            // Volume, right here while Encore's USB driver drives the DAC.
             val direct = s.output?.mode == OutputMode.Direct
+            if (direct) VolumeRow(s.volume)
+
+            // Speed · visualizer · transpose
             Row(
                 Modifier.padding(bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -651,5 +656,37 @@ private fun SheetHeader(title: String, value: String) {
         AnimatedContent(value, label = "sheetval") { v ->
             Text(v, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         }
+    }
+}
+
+/** Encore's volume as a slider (USB driver). Drags locally and hands the engine ~30 updates a second. */
+@Composable
+private fun VolumeRow(volume: Float) {
+    val app = EncoreApp.instance
+    val scheme = MaterialTheme.colorScheme
+    var local by remember { mutableStateOf<Float?>(null) }
+    var lastSent by remember { mutableLongStateOf(0L) }
+    val v = local ?: volume
+    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            if (v <= 0.001f) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeDown, "Volume",
+            Modifier.size(22.dp).clickable { app.engine.setVolume((v - 0.05f).coerceAtLeast(0f)) }, tint = scheme.onSurfaceVariant,
+        )
+        Slider(
+            v,
+            onValueChange = { nv ->
+                local = nv
+                val now = System.nanoTime()
+                if (now - lastSent > 33_000_000L) { lastSent = now; app.engine.setVolume(nv) }
+            },
+            onValueChangeFinished = { local?.let { app.engine.setVolume(it) }; local = null },
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp).height(36.dp),
+        )
+        Icon(
+            Icons.AutoMirrored.Rounded.VolumeUp, null,
+            Modifier.size(22.dp).clickable { app.engine.setVolume((v + 0.05f).coerceAtMost(1f)) }, tint = scheme.onSurfaceVariant,
+        )
+        Text("${(v * 100).roundToInt()}%", style = MaterialTheme.typography.labelLarge, color = scheme.primary,
+            modifier = Modifier.width(48.dp).padding(start = 8.dp))
     }
 }

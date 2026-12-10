@@ -1,5 +1,5 @@
 {
-  "versionCode": 5,
-  "versionName": "1.4",
-  "notes": "Volume keys fixed, smoother player animation, in-app updates"
+  "versionCode": 6,
+  "versionName": "1.5",
+  "notes": "Volume slider in the player, volume keys back to Android, normalizer removed"
 }

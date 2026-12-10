@@ -138,7 +138,6 @@ fun EncoreRoot(signIn: SignInUi, onSignIn: () -> Unit, onSignOut: suspend () -> 
                     else -> MainShell(onSignOut, startScan)
                 }
             }
-            VolumePopup()
         }
     }
 }

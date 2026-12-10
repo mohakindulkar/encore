@@ -174,17 +174,10 @@ fun SettingsScreen(onSignOut: suspend () -> Unit) {
                             Text("${(player.volume * 100).toInt()}%", style = MaterialTheme.typography.titleMedium, color = scheme.primary)
                         }
                         Slider(player.volume, { app.engine.setVolume(it) })
-                        Spacer(Modifier.height(8.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Volume keys control Encore", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "Your phone's volume buttons change this volume and show Encore's volume panel.",
-                                    style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(settings.volumeKeys, { on -> app.library.updateSettings { it.copy(volumeKeys = on) }; app.engine.refresh() })
-                        }
+                        Text(
+                            "Also in the player, under the controls. (Your phone's volume buttons don't change it yet.)",
+                            style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -205,28 +198,6 @@ fun SettingsScreen(onSignOut: suspend () -> Unit) {
                     }
                     Spacer(Modifier.height(12.dp))
                     ActionChip("Open equalizer") { nav.push(Dest.Eq) }
-                }
-            }
-
-            item { Label("Normalizer") }
-            item {
-                Card {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Even out loudness", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                if (!settings.normalize) "Off" else if (player.current == null) "On · target -14 LUFS"
-                                else "On · this song " + (if (player.normDb >= 0) "+" else "") + "%.1f dB".format(player.normDb),
-                                style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(settings.normalize, { on -> app.library.updateSettings { it.copy(normalize = on) } })
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Plays every song at the same loudness (-14 LUFS, like Spotify), without pushing peaks into clipping. Uses ReplayGain tags when a file has them; otherwise Encore measures each song as it plays and remembers it. With Encore's USB driver and a DAC that has its own volume control, the DAC's volume does the adjusting, so playback stays bit-perfect.",
-                        style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
-                    )
                 }
             }
 
